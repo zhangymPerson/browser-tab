@@ -1,0 +1,17 @@
+# 仓库内文本统一使用 LF，避免跨平台换行差异
+* text=auto eol=lf
+
+# 可执行脚本强制 LF
+*.sh text eol=lf
+
+# 二进制文件不做文本处理
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
