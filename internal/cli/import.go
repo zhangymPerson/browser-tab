@@ -27,8 +27,18 @@ func parserFor(browser string) (importParser, error) {
 			}
 			return bookmark.ParseChrome(data)
 		}, nil
+	case "firefox":
+		return bookmark.ParseFirefox, nil
+	case "safari":
+		return func(path string) ([]bookmark.Bookmark, error) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			return bookmark.ParseSafari(data)
+		}, nil
 	}
-	return nil, fmt.Errorf("未知浏览器: %q（支持 chrome/edge）", browser)
+	return nil, fmt.Errorf("未知浏览器: %q（支持 chrome/edge/firefox/safari）", browser)
 }
 
 // detectPath returns the auto-detected bookmark file for a browser, or "".
@@ -38,6 +48,10 @@ func detectPath(browser string) string {
 		return bookmark.DetectChromePath()
 	case "edge":
 		return bookmark.DetectEdgePath()
+	case "firefox":
+		return bookmark.DetectFirefoxPath()
+	case "safari":
+		return bookmark.DetectSafariPath()
 	}
 	return ""
 }

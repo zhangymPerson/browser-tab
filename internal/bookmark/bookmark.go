@@ -5,11 +5,16 @@
 package bookmark
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"howett.net/plist"
+	_ "modernc.org/sqlite"
 )
 
 // Bookmark is one imported browser bookmark.
@@ -111,4 +116,183 @@ func chromiumBookmarks(unixDir, brandedDir string) string {
 		}
 		return filepath.Join(base, unixDir, "Default", "Bookmarks")
 	}
+}
+
+// --- Firefox (places.sqlite) ---
+
+// ParseFirefox reads bookmarks from a Firefox places.sqlite (read-only).
+// Bookmarked places are moz_bookmarks rows of type 1 whose fk points at
+// moz_places; folders (type 2) and tags (type 3) are ignored.
+func ParseFirefox(dbPath string) ([]Bookmark, error) {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&immutable=1")
+	if err != nil {
+		return nil, fmt.Errorf("open firefox places.sqlite: %w", err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT p.url, COALESCE(b.title, '') FROM moz_bookmarks b
+		JOIN moz_places p ON p.id = b.fk
+		WHERE b.type = 1 AND b.fk IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("query firefox bookmarks: %w", err)
+	}
+	defer rows.Close()
+	var out []Bookmark
+	for rows.Next() {
+		var b Bookmark
+		if err := rows.Scan(&b.URL, &b.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// firefoxProfileDir returns the Firefox profiles directory for this OS.
+func firefoxProfileDir() string {
+	switch runtime.GOOS {
+	case "darwin":
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, "Library", "Application Support", "Firefox")
+	case "windows":
+		base := os.Getenv("APPDATA")
+		if base == "" {
+			return ""
+		}
+		return filepath.Join(base, "Mozilla", "Firefox")
+	default:
+		home, _ := os.UserHomeDir()
+		m := filepath.Join(home, ".mozilla", "firefox")
+		if existing(m) {
+			return m
+		}
+		xdg := os.Getenv("XDG_CONFIG_HOME")
+		if xdg == "" {
+			xdg = filepath.Join(home, ".config")
+		}
+		return filepath.Join(xdg, "firefox")
+	}
+}
+
+func existing(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// DetectFirefoxPath finds the default profile's places.sqlite via
+// profiles.ini (preferring the Default=1 profile), or "".
+func DetectFirefoxPath() string {
+	dir := firefoxProfileDir()
+	if dir == "" {
+		return ""
+	}
+	ini := filepath.Join(dir, "profiles.ini")
+	data, err := os.ReadFile(ini)
+	if err != nil {
+		return ""
+	}
+	type profile struct {
+		path       string
+		isRelative bool
+		isDefault  bool
+	}
+	var (
+		profiles []profile
+		defaults []profile
+		current  *profile
+	)
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			sec := strings.Trim(line, "[]")
+			if strings.HasPrefix(sec, "Profile") {
+				profiles = append(profiles, profile{})
+				current = &profiles[len(profiles)-1]
+			} else {
+				current = nil
+			}
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			switch strings.TrimSpace(k) {
+			case "Path":
+				current.path = strings.TrimSpace(v)
+			case "IsRelative":
+				current.isRelative = strings.TrimSpace(v) == "1"
+			case "Default":
+				current.isDefault = strings.TrimSpace(v) == "1"
+			}
+		}
+	}
+	for _, p := range profiles {
+		if p.isDefault {
+			defaults = append(defaults, p)
+		}
+	}
+	candidates := defaults
+	if len(candidates) == 0 {
+		candidates = profiles
+	}
+	for _, p := range candidates {
+		if p.path == "" {
+			continue
+		}
+		full := p.path
+		if p.isRelative {
+			full = filepath.Join(dir, p.path)
+		}
+		if existing(filepath.Join(full, "places.sqlite")) {
+			return filepath.Join(full, "places.sqlite")
+		}
+	}
+	return ""
+}
+
+// --- Safari (Bookmarks.plist) ---
+
+type safariNode struct {
+	WebBookmarkType string       `plist:"WebBookmarkType"`
+	URLString       string       `plist:"URLString"`
+	Title           string       `plist:"Title"`
+	Children        []safariNode `plist:"Children"`
+}
+
+// ParseSafari reads Safari Bookmarks.plist (XML or binary plist). Leaves
+// without a URLString are dropped; folders are recursed.
+func ParseSafari(data []byte) ([]Bookmark, error) {
+	var root struct {
+		Children []safariNode `plist:"Children"`
+	}
+	if _, err := plist.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("parse safari bookmarks: %w", err)
+	}
+	var out []Bookmark
+	var walk func(nodes []safariNode)
+	walk = func(nodes []safariNode) {
+		for _, n := range nodes {
+			switch n.WebBookmarkType {
+			case "WebBookmarkTypeLeaf":
+				if n.URLString == "" {
+					continue
+				}
+				out = append(out, Bookmark{URL: n.URLString, Title: n.Title})
+			case "WebBookmarkTypeList":
+				walk(n.Children)
+			}
+		}
+	}
+	walk(root.Children)
+	return out, nil
+}
+
+// DetectSafariPath returns the default Safari Bookmarks.plist, or ""
+// (Safari only ships on macOS).
+func DetectSafariPath() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, _ := os.UserHomeDir()
+	return firstExisting(filepath.Join(home, "Library", "Safari", "Bookmarks.plist"))
 }

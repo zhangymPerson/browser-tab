@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"browser-tab/internal/bookmark"
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
 )
@@ -28,6 +30,55 @@ func importFixture() string {
 		]}
 	]},"other":{"children":[]},"synced":{"children":[]}}}`
 }
+
+// buildFirefoxDB writes a real places.sqlite with the given bookmarks
+// (type=1) and no folders, and returns nothing (path is caller-owned).
+func buildFirefoxDB(t *testing.T, p string, bookmarks []bookmark.Bookmark) {
+	t.Helper()
+	sqldb, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqldb.Close()
+	if _, err := sqldb.Exec(`CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+		CREATE TABLE moz_bookmarks (id INTEGER PRIMARY KEY, fk INTEGER, type INTEGER, title TEXT);`); err != nil {
+		t.Fatal(err)
+	}
+	for i, bm := range bookmarks {
+		if _, err := sqldb.Exec(`INSERT INTO moz_places(id, url, title) VALUES (?, ?, ?)`, i+1, bm.URL, bm.Title); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sqldb.Exec(`INSERT INTO moz_bookmarks(id, fk, type, title) VALUES (?, ?, 1, ?)`, i+1, i+1, bm.Title); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// safariFixtureCLI is a minimal Safari plist with two valid leaves.
+const safariFixtureCLI = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Children</key>
+	<array>
+		<dict>
+			<key>WebBookmarkType</key>
+			<string>WebBookmarkTypeLeaf</string>
+			<key>URLString</key>
+			<string>https://s1.com</string>
+			<key>Title</key>
+			<string>S1</string>
+		</dict>
+		<dict>
+			<key>WebBookmarkType</key>
+			<string>WebBookmarkTypeLeaf</string>
+			<key>URLString</key>
+			<string>https://s2.com</string>
+			<key>Title</key>
+			<string>S2</string>
+		</dict>
+	</array>
+</dict>
+</plist>`
 
 func TestImportChromeDryRun(t *testing.T) {
 	clearBTABEnv(t)
@@ -154,5 +205,80 @@ func TestImportChromeSkipsBadURLs(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("links = %d, want 1 (only ok.com)", n)
+	}
+}
+
+func TestImportFirefoxStores(t *testing.T) {
+	clearBTABEnv(t)
+	ffDB := filepath.Join(t.TempDir(), "places.sqlite")
+	buildFirefoxDB(t, ffDB, []bookmark.Bookmark{
+		{URL: "https://ff.com", Title: "FF"},
+		{URL: "https://ff2.com", Title: ""},
+	})
+	db := filepath.Join(t.TempDir(), "btab.db")
+	stdout, _, err := runCmdIO(t, "", "import", "firefox", "--db", db, ffDB)
+	if err != nil {
+		t.Fatalf("import firefox: %v", err)
+	}
+	if !strings.Contains(stdout, "新增 2 条") {
+		t.Fatalf("summary should insert 2, got: %q", stdout)
+	}
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	links, err := st.List("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 2 {
+		t.Fatalf("links = %d, want 2", len(links))
+	}
+	byURL := map[string]model.LinkWithTags{}
+	for _, l := range links {
+		if l.Origin != "import:firefox" {
+			t.Errorf("origin of %s = %q, want import:firefox", l.URL, l.Origin)
+		}
+		byURL[l.URL] = l
+	}
+	if byURL["https://ff.com"].Title != "FF" {
+		t.Errorf("title = %q, want FF", byURL["https://ff.com"].Title)
+	}
+}
+
+func TestImportSafariSkipsInvalid(t *testing.T) {
+	clearBTABEnv(t)
+	fixture := writeTempFile(t, safariFixtureCLI)
+	db := filepath.Join(t.TempDir(), "btab.db")
+	stdout, _, err := runCmdIO(t, "", "import", "safari", "--db", db, fixture)
+	if err != nil {
+		t.Fatalf("import safari: %v", err)
+	}
+	if !strings.Contains(stdout, "新增 2 条") {
+		t.Fatalf("summary should insert 2, got: %q", stdout)
+	}
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	n, err := st.CountLinks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("links = %d, want 2 (invalid leaf dropped by parser)", n)
+	}
+}
+
+func TestImportUnknownBrowser(t *testing.T) {
+	clearBTABEnv(t)
+	_, _, err := runCmdIO(t, "", "import", "opera", "--dry-run", "x")
+	if err == nil {
+		t.Fatal("unknown browser should error")
+	}
+	if !strings.Contains(err.Error(), "支持 chrome/edge/firefox/safari") {
+		t.Errorf("error should list supported browsers, got: %q", err.Error())
 	}
 }
