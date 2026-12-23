@@ -34,10 +34,10 @@ func TestParseChrome(t *testing.T) {
 	}
 	want := []Bookmark{
 		{URL: "https://a.com", Title: "A"},
-		{URL: "https://b.com/", Title: "B"},      // nested folder, recursed
+		{URL: "https://b.com/", Title: "B"},          // nested folder, recursed
 		{URL: "chrome://version", Title: "Internal"}, // kept raw; import filters it
-		{URL: "https://c.com", Title: ""},        // empty name is tolerated
-		{URL: "https://d.com", Title: "D"},       // "other" root
+		{URL: "https://c.com", Title: ""},            // empty name is tolerated
+		{URL: "https://d.com", Title: "D"},           // "other" root
 	}
 	if !reflect.DeepEqual(bs, want) {
 		t.Fatalf("ParseChrome:\n got %+v\nwant %+v", bs, want)
