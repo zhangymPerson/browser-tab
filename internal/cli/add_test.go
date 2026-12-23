@@ -28,6 +28,7 @@ func runCmdIO(t *testing.T, in string, args ...string) (stdout, stderr string, e
 }
 
 func TestAddExtractsAndStores(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	stdout, _, err := runCmdIO(t, "", "add", "--db", db, "https://a.com https://b.com ftp://c")
 	if err != nil {
@@ -51,6 +52,7 @@ func TestAddExtractsAndStores(t *testing.T) {
 }
 
 func TestAddDedupOnReAdd(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	first, _, err := runCmdIO(t, "", "add", "--db", db, "https://a.com")
 	if err != nil {
@@ -81,6 +83,7 @@ func TestAddDedupOnReAdd(t *testing.T) {
 }
 
 func TestAddTags(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	stdout, _, err := runCmdIO(t, "", "add", "--db", db, "--tag", "运维", "--tag", "web", "https://a.com")
 	if err != nil {
@@ -104,6 +107,7 @@ func TestAddTags(t *testing.T) {
 }
 
 func TestAddEmptyWarnsNoRows(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	// explicit empty argument
 	stdout, stderr, err := runCmdIO(t, "", "add", "--db", db, "")
@@ -136,6 +140,7 @@ func TestAddEmptyWarnsNoRows(t *testing.T) {
 }
 
 func TestAddStdinCRLF(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	stdout, stderr, err := runCmdIO(t, "https://a.com\r\nhttps://b.com", "add", "--db", db)
 	if err != nil {
@@ -162,6 +167,7 @@ func TestAddStdinCRLF(t *testing.T) {
 }
 
 func TestExtractDryRun(t *testing.T) {
+	clearBTABEnv(t)
 	db := filepath.Join(t.TempDir(), "btab.db")
 	stdout, _, err := runCmdIO(t, "", "extract", "--json", "--db", db, "https://a.com https://b.com")
 	if err != nil {
@@ -180,6 +186,7 @@ func TestExtractDryRun(t *testing.T) {
 }
 
 func TestNonInteractiveAdd(t *testing.T) {
+	clearBTABEnv(t)
 	// No args, stdin is not a TTY and provides no piped content at all
 	// (go test runs with /dev/null stdin): the add command must fail with
 	// a clear stderr hint, not hang or silently do nothing.

@@ -1,14 +1,15 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	"browser-tab/internal/config"
 	"browser-tab/internal/extract"
+	"browser-tab/internal/llm"
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
 	"browser-tab/internal/tui"
@@ -68,10 +69,7 @@ func addCmd() *cobra.Command {
 		Short: "提取并保存链接到数据库",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root := cmd.Root()
-			dbFlag, _ := root.Flags().GetString("db")
-			cfgFlag, _ := root.Flags().GetString("config")
-			cfg, err := config.Load(dbFlag, cfgFlag)
+			cfg, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
@@ -86,15 +84,54 @@ func addCmd() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "未提取到任何链接（空输入）")
 				return nil
 			}
-			extracted := extract.Extract(text)
-			if len(extracted) == 0 {
-				fmt.Fprintln(cmd.ErrOrStderr(), "未提取到任何链接")
-				return nil
-			}
 
 			tags, _ := cmd.Flags().GetStringSlice("tag")
 			title, _ := cmd.Flags().GetString("title")
 			note, _ := cmd.Flags().GetString("note")
+
+			// LLM extraction with automatic regex fallback (FR-2). The
+			// core flow must never fail because the LLM did.
+			mode := "regex"
+			llmUsed := false
+			var llmItems []model.LLMLink
+			if llm.Enabled(cfg.LLMAPIKey, cfg.NoLLM) {
+				client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout)
+				resp, err := client.ExtractLinks(context.Background(), text)
+				if err == nil && len(resp.Links) > 0 {
+					mode = "llm"
+					llmUsed = true
+					llmItems = resp.Links
+				} else {
+					fmt.Fprintln(cmd.ErrOrStderr(), "LLM 不可用，已用正则模式")
+				}
+			}
+
+			// Build the candidate list: LLM results normalized, or the
+			// regex extractor as fallback.
+			type candidate struct {
+				e    extract.Extracted
+				item *model.LLMLink
+			}
+			var cands []candidate
+			skipped := 0
+			if mode == "llm" {
+				for i := range llmItems {
+					e, err := extract.NormalizeLoose(llmItems[i].URL)
+					if err != nil {
+						skipped++
+						continue
+					}
+					cands = append(cands, candidate{e, &llmItems[i]})
+				}
+			} else {
+				for _, e := range extract.Extract(text) {
+					cands = append(cands, candidate{e, nil})
+				}
+			}
+			if len(cands) == 0 {
+				fmt.Fprintln(cmd.ErrOrStderr(), "未提取到任何链接")
+				return nil
+			}
 
 			st, err := store.Open(cfg.DBPath)
 			if err != nil {
@@ -102,20 +139,34 @@ func addCmd() *cobra.Command {
 			}
 			defer st.Close()
 
+			if llmUsed {
+				if shown, _ := st.GetMeta("llm_notice_shown"); shown == "" {
+					fmt.Fprintf(cmd.ErrOrStderr(),
+						"LLM 已启用：粘贴内容将发送到 %s 用于提取链接与打标签；如需完全离线，请使用 --no-llm\n",
+						cfg.LLMBaseURL)
+					_ = st.SetMeta("llm_notice_shown", "1")
+				}
+			}
+
 			var inserted, updated int64
 			var ids []int64
-			for _, e := range extracted {
+			for _, c := range cands {
 				l := model.Link{
-					URL:    e.URL,
-					RawURL: e.Raw,
-					Scheme: e.Scheme,
-					Host:   e.Host,
+					URL:    c.e.URL,
+					RawURL: c.e.Raw,
+					Scheme: c.e.Scheme,
+					Host:   c.e.Host,
 					Title:  title,
 					Note:   note,
 					Origin: "manual",
 				}
-				if e.Port != 0 {
-					p := e.Port
+				if c.item != nil {
+					l.RawURL = c.item.URL
+					l.Title = c.item.Title
+					l.Note = c.item.Note
+				}
+				if c.e.Port != 0 {
+					p := c.e.Port
 					l.Port = &p
 				}
 				id, ins, err := st.UpsertLink(l)
@@ -128,6 +179,11 @@ func addCmd() *cobra.Command {
 					updated++
 				}
 				ids = append(ids, id)
+				if c.item != nil {
+					if err := st.AddTags(id, normalizeTags(c.item.Tags)); err != nil {
+						return err
+					}
+				}
 			}
 			for _, id := range ids {
 				if err := st.AddTags(id, tags); err != nil {
@@ -135,11 +191,14 @@ func addCmd() *cobra.Command {
 				}
 			}
 			_ = st.RecordExtraction(model.Extraction{
-				Source: "add", Mode: "regex", InputLen: len(text), LinkCount: len(extracted),
+				Source: "add", Mode: mode, InputLen: len(text), LinkCount: len(cands),
 			})
 
 			var b strings.Builder
-			fmt.Fprintf(&b, "入库 %d 条，其中新增 %d 条 / 更新 %d 条", len(extracted), inserted, updated)
+			fmt.Fprintf(&b, "入库 %d 条，其中新增 %d 条 / 更新 %d 条", len(cands), inserted, updated)
+			if skipped > 0 {
+				fmt.Fprintf(&b, "（跳过 %d 条无效）", skipped)
+			}
 			if len(tags) > 0 {
 				fmt.Fprintf(&b, "，tags: %s", strings.Join(tags, ", "))
 			}
@@ -147,7 +206,7 @@ func addCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().Bool("no-llm", false, "强制离线，不使用 LLM（当前版本无效果，保留给后续里程碑）")
+	c.Flags().Bool("no-llm", false, "强制离线，不使用 LLM")
 	c.Flags().Bool("input", false, "交互模式：单行输入（gum input 式）")
 	c.Flags().StringSlice("tag", nil, "标签，可多次指定（--tag a --tag b）")
 	c.Flags().String("title", "", "标题")

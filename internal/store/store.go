@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -367,6 +368,47 @@ func (s *Store) RecordExtraction(e model.Extraction) error {
 		e.Source, e.Mode, e.InputLen, e.LinkCount)
 	if err != nil {
 		return fmt.Errorf("record extraction: %w", err)
+	}
+	return nil
+}
+
+// Extractions returns every audit row, oldest first.
+func (s *Store) Extractions() ([]model.Extraction, error) {
+	rows, err := s.db.Query(`SELECT source, mode, input_len, link_count FROM extractions ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list extractions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.Extraction
+	for rows.Next() {
+		var e model.Extraction
+		if err := rows.Scan(&e.Source, &e.Mode, &e.InputLen, &e.LinkCount); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// GetMeta reads one meta key; an absent key returns ("", nil).
+func (s *Store) GetMeta(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if err == nil {
+		return v, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return "", fmt.Errorf("get meta %q: %w", key, err)
+}
+
+// SetMeta upserts one meta key.
+func (s *Store) SetMeta(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	if err != nil {
+		return fmt.Errorf("set meta %q: %w", key, err)
 	}
 	return nil
 }

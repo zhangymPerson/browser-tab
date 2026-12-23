@@ -73,3 +73,23 @@ func tagCmd() *cobra.Command {
 	}
 	return c
 }
+
+// normalizeTags cleans LLM-provided tag names for storage: lowercase,
+// trimmed, empty entries dropped, deduplicated in order, capped at five
+// (FR-6: 2-5 short tags; five is the hard ceiling).
+func normalizeTags(names []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
+}
