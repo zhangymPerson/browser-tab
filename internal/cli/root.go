@@ -27,6 +27,7 @@ func NewRootCmd() *cobra.Command {
 
 	root.AddCommand(versionCmd())
 	root.AddCommand(configCmd())
+	root.AddCommand(initCmd())
 	return root
 }
 
