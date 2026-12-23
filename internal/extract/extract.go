@@ -11,11 +11,11 @@ import (
 
 // Extracted is one link found in pasted text.
 type Extracted struct {
-	URL    string // normalized URL (lowercase scheme/host, default port stripped)
-	Raw    string // original text as found in the input
-	Scheme string // lowercase scheme ("http" for bare IPs)
-	Host   string // lowercase host or IP
-	Port   int    // explicit non-default port; 0 = none
+	URL    string `json:"url"`    // normalized URL (lowercase scheme/host, default port stripped)
+	Raw    string `json:"raw"`    // original text as found in the input
+	Scheme string `json:"scheme"` // lowercase scheme ("http" for bare IPs)
+	Host   string `json:"host"`   // lowercase host or IP
+	Port   int    `json:"port"`   // explicit non-default port; 0 = none
 }
 
 var (

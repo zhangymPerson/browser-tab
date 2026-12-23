@@ -112,6 +112,24 @@ func (s *Store) AddTags(linkID int64, names []string) error {
 	return nil
 }
 
+// CountLinks returns the total number of stored links.
+func (s *Store) CountLinks() (int64, error) {
+	var n int64
+	if err := s.db.QueryRow(`SELECT count(*) FROM links`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// CountLinkTags returns the number of link↔tag mappings.
+func (s *Store) CountLinkTags() (int64, error) {
+	var n int64
+	if err := s.db.QueryRow(`SELECT count(*) FROM link_tags`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // RecordExtraction appends one audit row to extractions.
 func (s *Store) RecordExtraction(e model.Extraction) error {
 	_, err := s.db.Exec(`INSERT INTO extractions (source, mode, input_len, link_count) VALUES (?, ?, ?, ?)`,
