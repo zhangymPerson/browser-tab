@@ -99,6 +99,33 @@ func Normalize(raw string) (Extracted, error) {
 	return extracted[0], nil
 }
 
+// NormalizeLoose is the LLM-path sibling of Normalize: it additionally
+// accepts scheme-less domains such as example.com/path, defaulting them
+// to https:// so a browser can open them. The plain regex path must NOT
+// use this (scheme-less domains are LLM-only per FR-1); callers that do
+// use it must first run Extract/Normalize.
+func NormalizeLoose(raw string) (Extracted, error) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimRight(raw, trailingPunct)
+	if raw == "" {
+		return Extracted{}, fmt.Errorf("empty input")
+	}
+	e, err := Normalize(raw)
+	if err == nil {
+		return e, nil
+	}
+	// Scheme-less: prepend https:// and re-parse. url.Parse rejects
+	// strings containing spaces (e.g. "1.5 版本"), so non-domains fail.
+	e, err = parseSchemeURL("https://"+raw, raw)
+	if err != nil {
+		return Extracted{}, err
+	}
+	if e.Host == "" {
+		return Extracted{}, fmt.Errorf("no host in %q", raw)
+	}
+	return e, nil
+}
+
 func isDigitDot(b byte) bool {
 	return (b >= '0' && b <= '9') || b == '.'
 }
