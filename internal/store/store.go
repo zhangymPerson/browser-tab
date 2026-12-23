@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"browser-tab/internal/model"
@@ -95,6 +96,11 @@ func (s *Store) UpsertLink(l model.Link) (int64, bool, error) {
 // AddTags attaches tags to a link. Names are lowercased and deduplicated
 // in the application layer; the database NOCASE unique index backs them.
 func (s *Store) AddTags(linkID int64, names []string) error {
+	return s.TagAdd(linkID, names)
+}
+
+// TagAdd attaches tags to a link (lowercased, deduplicated).
+func (s *Store) TagAdd(linkID int64, names []string) error {
 	seen := map[string]bool{}
 	for _, raw := range names {
 		n := strings.ToLower(strings.TrimSpace(raw))
@@ -110,6 +116,144 @@ func (s *Store) AddTags(linkID int64, names []string) error {
 		}
 	}
 	return nil
+}
+
+// TagRemove deletes the given link↔tag mappings. Orphaned tags are
+// cleaned by the trg_tags_cleanup trigger. Returns the number of
+// mappings removed.
+func (s *Store) TagRemove(linkID int64, names []string) (int64, error) {
+	var removed int64
+	for _, raw := range names {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if n == "" {
+			continue
+		}
+		res, err := s.db.Exec(`DELETE FROM link_tags WHERE link_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)`, linkID, n)
+		if err != nil {
+			return removed, fmt.Errorf("remove tag %q: %w", n, err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return removed, err
+		}
+		removed += affected
+	}
+	return removed, nil
+}
+
+// Tags returns all tags of a link, ascending by name.
+func (s *Store) Tags(linkID int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT t.name FROM link_tags lt JOIN tags t ON t.id = lt.tag_id WHERE lt.link_id = ? ORDER BY t.name COLLATE NOCASE ASC`, linkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// BumpFreq increments freq and refreshes last_accessed_at (used by
+// `btab open` and by the freq-sort integration tests).
+func (s *Store) BumpFreq(id int64) error {
+	_, err := s.db.Exec(`UPDATE links SET freq = freq + 1, last_accessed_at = datetime('now') WHERE id = ?`, id)
+	return err
+}
+
+// List returns links ordered per docs/sqlite-schema.md §5.3. sort ∈
+// freq|recent|alpha (default freq). A non-empty tag filters to links
+// carrying that tag; the caller lowercases it.
+func (s *Store) List(sort, tag string) ([]model.LinkWithTags, error) {
+	where := ""
+	var args []any
+	if tag != "" {
+		where = ` WHERE l.id IN (SELECT lt.link_id FROM link_tags lt JOIN tags t ON t.id = lt.tag_id WHERE t.name = ?)`
+		args = append(args, tag)
+	}
+	var order string
+	switch sort {
+	case "recent":
+		order = `l.last_accessed_at DESC, l.created_at DESC`
+	case "alpha":
+		order = `l.url COLLATE NOCASE ASC`
+	default:
+		order = `l.freq DESC, l.last_accessed_at DESC, l.created_at DESC`
+	}
+	q := `SELECT l.id, l.url, l.raw_url, l.scheme, l.host, l.port, l.title, l.note,
+	l.freq, l.seen_count, l.origin, l.first_seen_at, l.last_seen_at,
+	l.last_accessed_at, l.created_at, l.updated_at,
+	COALESCE((SELECT GROUP_CONCAT(t.name, ',') FROM link_tags lt
+		JOIN tags t ON t.id = lt.tag_id WHERE lt.link_id = l.id), '')
+	FROM links l` + where + ` ORDER BY ` + order
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.LinkWithTags
+	for rows.Next() {
+		lw, err := scanLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, lw)
+	}
+	return out, rows.Err()
+}
+
+// scanLink scans one row of the List query into a LinkWithTags.
+func scanLink(r interface{ Scan(...any) error }) (model.LinkWithTags, error) {
+	var l model.Link
+	var rawURL, scheme, host, title, note, lastAccessed sql.NullString
+	var port sql.NullInt64
+	var tags string
+	err := r.Scan(&l.ID, &l.URL, &rawURL, &scheme, &host, &port, &title, &note,
+		&l.Freq, &l.SeenCount, &l.Origin, &l.FirstSeenAt, &l.LastSeenAt, &lastAccessed,
+		&l.CreatedAt, &l.UpdatedAt, &tags)
+	if err != nil {
+		return model.LinkWithTags{}, err
+	}
+	l.RawURL = rawURL.String
+	l.Scheme = scheme.String
+	l.Host = host.String
+	l.Title = title.String
+	l.Note = note.String
+	l.LastAccessedAt = lastAccessed.String
+	if port.Valid {
+		p := int(port.Int64)
+		l.Port = &p
+	}
+	lw := model.LinkWithTags{Link: l}
+	if tags != "" {
+		parts := strings.Split(tags, ",")
+		sort.Strings(parts)
+		lw.Tags = parts
+	}
+	return lw, nil
+}
+
+// Delete removes links by id (cascade deletes link_tags; orphan tags are
+// cleaned by the trigger). Returns the number of rows removed.
+func (s *Store) Delete(ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	res, err := s.db.Exec(`DELETE FROM links WHERE id IN (`+ph+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // CountLinks returns the total number of stored links.

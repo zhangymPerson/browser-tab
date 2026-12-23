@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 
+	"browser-tab/internal/config"
+
 	"github.com/spf13/cobra"
 )
 
@@ -30,7 +32,19 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(initCmd())
 	root.AddCommand(addCmd())
 	root.AddCommand(extractCmd())
+	root.AddCommand(listCmd())
+	root.AddCommand(rmCmd())
+	root.AddCommand(tagCmd())
 	return root
+}
+
+// loadConfig resolves the effective configuration from the persistent
+// --db / --config flags.
+func loadConfig(cmd *cobra.Command) (*config.Config, error) {
+	root := cmd.Root()
+	db, _ := root.Flags().GetString("db")
+	cfgPath, _ := root.Flags().GetString("config")
+	return config.Load(db, cfgPath)
 }
 
 func versionCmd() *cobra.Command {
