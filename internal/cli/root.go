@@ -38,6 +38,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(searchCmd())
 	root.AddCommand(openCmd())
 	root.AddCommand(statsCmd())
+	root.AddCommand(importCmd())
 	return root
 }
 

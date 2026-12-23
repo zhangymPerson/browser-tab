@@ -150,8 +150,8 @@ ON CONFLICT(url) DO UPDATE SET
   seen_count   = links.seen_count + 1,
   last_seen_at = datetime('now'),
   title        = COALESCE(NULLIF(excluded.title, ''), links.title),
-  origin       = CASE WHEN links.origin = 'manual' THEN excluded.origin
-                      ELSE links.origin END;   -- 优先保留手工标记
+  origin       = CASE WHEN excluded.origin = 'manual' OR links.origin = 'manual' THEN 'manual'
+                      ELSE links.origin END;   -- 手工标记优先，否则固定首个导入来源
 ```
 
 返回 ID：`RETURNING id`（SQLite 3.35+，modernc 支持）。

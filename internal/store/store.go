@@ -83,7 +83,7 @@ func (s *Store) UpsertLink(l model.Link) (int64, bool, error) {
 			seen_count   = links.seen_count + 1,
 			last_seen_at = datetime('now'),
 			title        = COALESCE(NULLIF(excluded.title, ''), links.title),
-			origin       = CASE WHEN links.origin = 'manual' THEN excluded.origin
+			origin       = CASE WHEN excluded.origin = 'manual' OR links.origin = 'manual' THEN 'manual'
 			                    ELSE links.origin END
 		RETURNING id, seen_count`,
 		l.URL, l.RawURL, l.Scheme, l.Host, l.Port, l.Title, l.Origin,
