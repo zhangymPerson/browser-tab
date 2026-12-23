@@ -35,6 +35,20 @@ type Stats struct {
 	Top         []Link `json:"top"`
 }
 
+// LLMLink is one link returned by the LLM extraction mode.
+type LLMLink struct {
+	URL   string   `json:"url"`
+	Title string   `json:"title"`
+	Tags  []string `json:"tags"`
+	Note  string   `json:"note"`
+}
+
+// LLMResponse is the tolerated JSON shape the model returns: a links
+// array. ParseJSON in internal/llm also accepts a bare array of links.
+type LLMResponse struct {
+	Links []LLMLink `json:"links"`
+}
+
 // Extraction is one audit record of an add/extract run.
 type Extraction struct {
 	Source    string `json:"source"`
