@@ -37,7 +37,8 @@ lint:
 
 # ── 构建 ─────────────────────────────────────────────
 
-# 构建当前平台二进制（含 version/commit/构建时间）
+# 构建当前平台二进制（含 version/commit/构建时间）；bin/ 为构建产物目录，
+# 安装目录由 install.sh 按「已在 PATH 且可写」自动选择，与此无关
 build:
     mkdir -p bin
     go build -ldflags "{{ldflags}}" -o bin/btab ./cmd/btab
@@ -65,17 +66,17 @@ run:
 # ── 安装 ─────────────────────────────────────────────
 
 # 安装 btab 到系统 PATH（os: mac|linux|windows；缺省自动探测当前平台）。
-# 已安装过会提示旧版本并覆盖升级。安装目录可用 BTAB_INSTALL_DIR 覆盖
-# （默认：mac=/usr/local/bin，linux=~/.local/bin(在PATH中时)或/usr/local/bin，
-#  windows=%USERPROFILE%\.local\bin）。
+# 已安装过会提示旧版本并覆盖升级。安装目录自动选择「已在 PATH 中且可写」的
+# 目录（mac: /opt/homebrew/bin → ~/.local/bin → /usr/local/bin；
+# linux: ~/.local/bin → ~/bin → /usr/local/bin），可用 BTAB_INSTALL_DIR 覆盖。
 install-os os=`bash scripts/detect-os.sh`:
     @just install-{{os}}
 
-# 安装到 macOS 全局 PATH（/usr/local/bin）
+# 安装到 macOS 全局 PATH（自动选择可写目录）
 install-mac: build
     @bash scripts/install.sh mac
 
-# 安装到 Linux 全局 PATH（优先 ~/.local/bin，否则 /usr/local/bin）
+# 安装到 Linux 全局 PATH（自动选择可写目录）
 install-linux: build
     @bash scripts/install.sh linux
 

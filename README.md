@@ -35,9 +35,9 @@ just install-os mac
 just --choose install-
 ```
 
-- 安装位置：macOS `/usr/local/bin`；Linux 优先 `~/.local/bin`（在 PATH 中时），否则 `/usr/local/bin`；Windows `%USERPROFILE%\.local\bin`（自动加入用户 PATH）。
+- 安装位置：**自动选择「已在 PATH 中且可写」的目录**（安装前先确认目标，不盲目新建）——macOS 依次探测 `/opt/homebrew/bin` → `~/.local/bin` → `/usr/local/bin`；Linux 依次探测 `~/.local/bin` → `~/bin` → `/usr/local/bin`；Windows `%USERPROFILE%\.local\bin`（自动加入用户 PATH）。找不到可写目录会明确报错并给出建议（换目录 / sudo）。
 - 已安装过会**检测旧版本并提示升级**，然后覆盖旧二进制；全新安装会提示「未检测到旧版本」。
-- 安装目录可用 `BTAB_INSTALL_DIR` 环境变量覆盖。
+- 安装目录可用 `BTAB_INSTALL_DIR` 环境变量覆盖（指定目录需可写，否则明确报错）。
 - 跨平台任务会互相拦截：在 macOS 上运行 `just install-os linux` 会报「只能在 Linux 上运行」。
 
 版本信息：`btab version` / `btab --version` 输出**版本号 + 构建时的短 commit + 构建时间**（由 just 构建时注入），例如：
