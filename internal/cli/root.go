@@ -26,6 +26,7 @@ func NewRootCmd() *cobra.Command {
 	root.PersistentFlags().String("config", "", "配置文件路径（默认：~/.config/btab/config.toml）")
 
 	root.AddCommand(versionCmd())
+	root.AddCommand(configCmd())
 	return root
 }
 
