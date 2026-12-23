@@ -79,6 +79,10 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 ```
 
 - 兼容一切 **OpenAI 兼容**端点：OpenAI / DeepSeek / Moonshot / Ollama(`http://localhost:11434/v1`) 等，不绑定具体实现。
+- **隐私提醒**：首次成功使用 LLM 时（每个数据库一次）在 stderr 打印提示，告知内容将发送到配置的端点；`btab extract` 干跑每次使用都会提示。介意隐私可随时用 `--no-llm` 强制离线。
+- **自动降级**：LLM 超时 / 5xx / 返回无法解析时，自动退回离线正则模式并在 stderr 提示「LLM 不可用」，核心流程永不中断。
+- 唯一新增的 LLM 行为：无 scheme 的裸域名（如 `example.com/path`）在 LLM 模式下会被识别并默认补 `https://`；离线正则模式不提取裸域名。
+- LLM 自动打标签：每链接最多 5 个，小写、去空、去重。
 
 ### 配置优先级
 
@@ -106,10 +110,10 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 | `btab rm <ids…>` | 删除链接（`--yes`） |
 | `btab stats` | 库统计概览（总数、标签数、Top 高频） |
 | `btab init` | 初始化数据库 |
-| `btab export <path>` | 导出 JSON/CSV（开发中） |
-| `btab import <browser> [path]` | 导入书签：`chrome`/`firefox`/`safari`/`edge`，自动探测或指定路径（`--dry-run`） |
+| `btab export <path>` | 导出全部链接为 JSON/CSV（`--format json\|csv`，默认 json；已存在需 `--force`） |
+| `btab import <browser> [path]` | 导入书签：`chrome`/`edge`/`firefox`/`safari`，自动探测默认位置或指定路径（`--dry-run` 只预览不写库）；与手动粘贴去重合并，`manual` 来源优先保留 |
 | `btab config show` | 查看生效配置（不打印 Key） |
-| `btab completion bash\|zsh\|fish` | 生成 shell 补全 |
+| `btab completion bash\|zsh\|fish\|powershell` | 生成 shell 补全脚本（输出重定向到 `~/.bashrc` 等） |
 
 所有命令支持 `--help`。错误输出到 stderr，正常输出到 stdout；`--json` 提供稳定字段供脚本消费。
 
