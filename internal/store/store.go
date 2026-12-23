@@ -185,12 +185,23 @@ func (s *Store) List(sort, tag string) ([]model.LinkWithTags, error) {
 	default:
 		order = `l.freq DESC, l.last_accessed_at DESC, l.created_at DESC`
 	}
+	return s.queryLinks(where, args, order, 0)
+}
+
+// queryLinks runs the canonical link+tags SELECT. where (including the
+// leading " WHERE" if non-empty), args, order and an optional LIMIT are
+// caller-built.
+func (s *Store) queryLinks(where string, args []any, order string, limit int) ([]model.LinkWithTags, error) {
+	lim := ""
+	if limit > 0 {
+		lim = fmt.Sprintf(" LIMIT %d", limit)
+	}
 	q := `SELECT l.id, l.url, l.raw_url, l.scheme, l.host, l.port, l.title, l.note,
 	l.freq, l.seen_count, l.origin, l.first_seen_at, l.last_seen_at,
 	l.last_accessed_at, l.created_at, l.updated_at,
 	COALESCE((SELECT GROUP_CONCAT(t.name, ',') FROM link_tags lt
 		JOIN tags t ON t.id = lt.tag_id WHERE lt.link_id = l.id), '')
-	FROM links l` + where + ` ORDER BY ` + order
+	FROM links l` + where + ` ORDER BY ` + order + lim
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -206,6 +217,82 @@ func (s *Store) List(sort, tag string) ([]model.LinkWithTags, error) {
 	}
 	return out, rows.Err()
 }
+
+// escapeLike escapes LIKE wildcards so % and _ match literally, paired
+// with `ESCAPE '\'` in the SQL (Review Focus 5).
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+// Search finds links whose url/title/host/tags contain k (LIKE, escaped).
+// Ordering is freq-first per §5.3. limit<=0 means no limit.
+func (s *Store) Search(k, tag string, limit int) ([]model.LinkWithTags, error) {
+	pattern := "%" + escapeLike(k) + "%"
+	where := ` WHERE (l.url LIKE ? ESCAPE '\'
+	   OR l.title LIKE ? ESCAPE '\'
+	   OR l.host LIKE ? ESCAPE '\'
+	   OR EXISTS (SELECT 1 FROM link_tags lt2 JOIN tags t2 ON t2.id = lt2.tag_id
+	              WHERE lt2.link_id = l.id AND t2.name LIKE ? ESCAPE '\'))`
+	args := []any{pattern, pattern, pattern, pattern}
+	if tag != "" {
+		where += ` AND l.id IN (SELECT lt3.link_id FROM link_tags lt3 JOIN tags t3 ON t3.id = lt3.tag_id WHERE t3.name = ?)`
+		args = append(args, tag)
+	}
+	return s.queryLinks(where, args, `l.freq DESC, l.last_accessed_at DESC, l.created_at DESC`, limit)
+}
+
+// Get returns a single link by id, or a clear error if it does not exist.
+func (s *Store) Get(id int64) (model.LinkWithTags, error) {
+	out, err := s.queryLinks(` WHERE l.id = ?`, []any{id}, `l.id`, 1)
+	if err != nil {
+		return model.LinkWithTags{}, err
+	}
+	if len(out) == 0 {
+		return model.LinkWithTags{}, fmt.Errorf("链接不存在: %d", id)
+	}
+	return out[0], nil
+}
+
+// Open bumps freq and refreshes last_accessed_at for a link id.
+func (s *Store) Open(id int64) error {
+	res, err := s.db.Exec(`UPDATE links SET freq = freq + 1, last_accessed_at = datetime('now') WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("链接不存在: %d", id)
+	}
+	return nil
+}
+
+// Stats returns link/tag/extraction counts and the top-5 by freq.
+func (s *Store) Stats() (model.Stats, error) {
+	var st model.Stats
+	if err := s.db.QueryRow(`SELECT count(*) FROM links`).Scan(&st.Links); err != nil {
+		return st, err
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM tags`).Scan(&st.Tags); err != nil {
+		return st, err
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM extractions`).Scan(&st.Extractions); err != nil {
+		return st, err
+	}
+	top, err := s.queryLinks("", nil, `l.freq DESC, l.last_accessed_at DESC, l.created_at DESC`, 5)
+	if err != nil {
+		return st, err
+	}
+	for _, lw := range top {
+		st.Top = append(st.Top, lw.Link)
+	}
+	return st, nil
+}
+
+// Delete removes links by id (cascade deletes link_tags; orphan tags are
 
 // scanLink scans one row of the List query into a LinkWithTags.
 func scanLink(r interface{ Scan(...any) error }) (model.LinkWithTags, error) {

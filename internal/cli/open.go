@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strconv"
+
+	"browser-tab/internal/model"
+	"browser-tab/internal/store"
+
+	"github.com/spf13/cobra"
+)
+
+// openURL launches the platform default browser for a URL. It is a
+// variable so tests can stub it without spawning a real browser.
+var openURL = openInBrowser
+
+func openInBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}
+
+func openCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "open <id|关键字>",
+		Short: "打开链接（浏览器）并累计使用频次",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := store.Open(cfg.DBPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			var lw model.LinkWithTags
+			if id, err := strconv.ParseInt(args[0], 10, 64); err == nil {
+				lw, err = st.Get(id)
+				if err != nil {
+					return err
+				}
+			} else {
+				hits, err := st.Search(args[0], "", 1)
+				if err != nil {
+					return err
+				}
+				if len(hits) == 0 {
+					return fmt.Errorf("未找到匹配的链接: %q", args[0])
+				}
+				lw = hits[0]
+			}
+
+			if err := st.Open(lw.ID); err != nil {
+				return err
+			}
+			if err := openURL(lw.URL); err != nil {
+				return fmt.Errorf("打开浏览器失败: %w", err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "已打开: %s (freq=%d)\n", lw.URL, lw.Freq+1)
+			return nil
+		},
+	}
+}

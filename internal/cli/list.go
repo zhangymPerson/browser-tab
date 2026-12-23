@@ -1,10 +1,7 @@
 package cli
 
 import (
-	"encoding/json"
-	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"browser-tab/internal/store"
 
@@ -36,25 +33,7 @@ func listCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if jsonOut {
-				b, err := json.MarshalIndent(links, "", "  ")
-				if err != nil {
-					return err
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), string(b))
-				return nil
-			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "ID\tURL\tTITLE\tTAGS\tFREQ\tSEEN\tLAST_ACCESSED")
-			for _, l := range links {
-				last := l.LastAccessedAt
-				if last == "" {
-					last = "-"
-				}
-				fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n",
-					l.ID, l.URL, l.Title, strings.Join(l.Tags, ","), l.Freq, l.SeenCount, last)
-			}
-			return w.Flush()
+			return printLinks(cmd.OutOrStdout(), links, jsonOut)
 		},
 	}
 	c.Flags().String("sort", "freq", "排序方式: freq|recent|alpha")

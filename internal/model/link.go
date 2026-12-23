@@ -27,6 +27,14 @@ type LinkWithTags struct {
 	Tags []string `json:"tags"`
 }
 
+// Stats is the `btab stats` result.
+type Stats struct {
+	Links       int    `json:"links"`
+	Tags        int    `json:"tags"`
+	Extractions int    `json:"extractions"`
+	Top         []Link `json:"top"`
+}
+
 // Extraction is one audit record of an add/extract run.
 type Extraction struct {
 	Source    string `json:"source"`
