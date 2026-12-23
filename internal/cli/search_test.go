@@ -271,3 +271,10 @@ func TestStats(t *testing.T) {
 		t.Fatalf("stats output should reflect counts, got: %q", stdout)
 	}
 }
+
+func TestSearchNoQueryNonTTY(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	if _, _, err := runCmdIO(t, "", "search", "--db", db); err == nil {
+		t.Fatal("search without a query and without a TTY should error")
+	}
+}

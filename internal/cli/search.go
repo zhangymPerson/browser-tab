@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
+	"browser-tab/internal/tui"
 
 	"github.com/spf13/cobra"
 )
@@ -29,14 +31,28 @@ func searchCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			k := ""
-			if len(args) == 1 {
-				k = args[0]
-			}
 			tag, _ := cmd.Flags().GetString("tag")
 			limit, _ := cmd.Flags().GetInt("limit")
 			jsonOut, _ := cmd.Flags().GetBool("json")
 
+			// No query: on a TTY, let the user fuzzy-pick from the whole
+			// library; otherwise it is an error.
+			if len(args) == 0 {
+				if !tui.IsInteractive() {
+					return errors.New("search 需要查询词；在终端中可直接交互选择，非终端请提供 btab search \"<关键字>\"")
+				}
+				all, err := st.List("freq", tag)
+				if err != nil {
+					return err
+				}
+				picked, err := tui.PickLinks(all)
+				if err != nil {
+					return err
+				}
+				return printLinks(cmd.OutOrStdout(), []model.LinkWithTags{picked}, false)
+			}
+
+			k := args[0]
 			links, err := st.Search(k, tag, limit)
 			if err != nil {
 				return err

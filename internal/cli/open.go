@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -8,6 +9,7 @@ import (
 
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
+	"browser-tab/internal/tui"
 
 	"github.com/spf13/cobra"
 )
@@ -31,9 +33,9 @@ func openInBrowser(url string) error {
 
 func openCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "open <id|关键字>",
+		Use:   "open [id|关键字]",
 		Short: "打开链接（浏览器）并累计使用频次",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig(cmd)
 			if err != nil {
@@ -46,7 +48,20 @@ func openCmd() *cobra.Command {
 			defer st.Close()
 
 			var lw model.LinkWithTags
-			if id, err := strconv.ParseInt(args[0], 10, 64); err == nil {
+			if len(args) == 0 {
+				// No id/query: on a TTY, fuzzy-pick one link to open.
+				if !tui.IsInteractive() {
+					return errors.New("open 需要 <id|关键字>；在终端中可直接交互选择")
+				}
+				all, err := st.List("freq", "")
+				if err != nil {
+					return err
+				}
+				lw, err = tui.PickLinks(all)
+				if err != nil {
+					return err
+				}
+			} else if id, err := strconv.ParseInt(args[0], 10, 64); err == nil {
 				lw, err = st.Get(id)
 				if err != nil {
 					return err
