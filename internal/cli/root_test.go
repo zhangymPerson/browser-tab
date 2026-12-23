@@ -36,8 +36,43 @@ func TestVersionCmd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version should succeed, got %v", err)
 	}
-	if !strings.Contains(out, Version) {
-		t.Fatalf("version output should contain %q, got: %q", Version, out)
+	if !strings.Contains(out, "btab "+Version) {
+		t.Fatalf("version output should contain %q, got: %q", "btab "+Version, out)
+	}
+}
+
+// withBuildInfo temporarily sets the build-time variables (normally
+// injected via -ldflags) and restores them afterwards.
+func withBuildInfo(t *testing.T, v, commit, buildTime string) {
+	t.Helper()
+	savedV, savedC, savedT := Version, BuildCommit, BuildTime
+	t.Cleanup(func() {
+		Version, BuildCommit, BuildTime = savedV, savedC, savedT
+	})
+	Version, BuildCommit, BuildTime = v, commit, buildTime
+}
+
+func TestVersionBuildInfo(t *testing.T) {
+	withBuildInfo(t, "v0.2.0", "abc1234", "2026-12-23T19:50:17Z")
+	out, err := runCmd(t, "version")
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	for _, want := range []string{"btab v0.2.0", "abc1234", "2026-12-23T19:50:17Z"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("version should contain %q, got: %q", want, out)
+		}
+	}
+}
+
+func TestVersionFlag(t *testing.T) {
+	withBuildInfo(t, "v0.2.0", "abc1234", "2026-12-23T19:50:17Z")
+	out, err := runCmd(t, "--version")
+	if err != nil {
+		t.Fatalf("--version: %v", err)
+	}
+	if !strings.Contains(out, "btab v0.2.0") || !strings.Contains(out, "abc1234") {
+		t.Fatalf("--version should carry build info, got: %q", out)
 	}
 }
 

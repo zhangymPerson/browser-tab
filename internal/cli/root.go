@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strconv"
 
 	"browser-tab/internal/config"
 
@@ -12,6 +13,29 @@ import (
 // Version is the btab version, overridable at build time via
 // -ldflags "-X browser-tab/internal/cli.Version=...".
 var Version = "0.1.0-dev"
+
+// BuildCommit and BuildTime are injected by the justfile at build time
+// (short git hash / UTC build timestamp). Empty when built via go run.
+var (
+	BuildCommit = ""
+	BuildTime   = ""
+)
+
+// versionLine formats the full version string: version plus optional
+// build commit and build time, e.g.
+//
+//	btab v0.1.0 (commit: abc1234, built: 2026-12-23T19:50:17Z)
+func versionLine() string {
+	line := "btab " + Version
+	if BuildCommit != "" {
+		line += " (commit: " + BuildCommit
+		if BuildTime != "" {
+			line += ", built: " + BuildTime
+		}
+		line += ")"
+	}
+	return line
+}
 
 // NewRootCmd builds the btab root command with its persistent flags and
 // subcommands. Errors are silenced here; Execute prints them to stderr.
@@ -31,6 +55,7 @@ func NewRootCmd() *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 
 	root.AddCommand(versionCmd())
+	root.SetVersionTemplate("{{print " + strconv.Quote(versionLine()) + "}}\n")
 	root.AddCommand(configCmd())
 	root.AddCommand(initCmd())
 	root.AddCommand(addCmd())
@@ -59,10 +84,10 @@ func loadConfig(cmd *cobra.Command) (*config.Config, error) {
 func versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "打印版本号",
+		Short: "打印版本号（含构建 commit 与时间）",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintln(cmd.OutOrStdout(), Version)
+			fmt.Fprintln(cmd.OutOrStdout(), versionLine())
 		},
 	}
 }

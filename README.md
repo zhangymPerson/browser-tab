@@ -20,6 +20,32 @@
 - 📈 **频次加权**：经常打开/检索的链接永远排在最前
 - 🛡️ **离线优先**：不配置 LLM 也能完整使用，LLM 故障自动降级为正则模式
 
+## 安装到系统 PATH（just）
+
+推荐用 `just` 一键安装，构建后把二进制放进系统 PATH 目录，全局可用：
+
+```bash
+# 自动探测当前平台（mac/linux/windows）
+just install-os
+
+# 或显式指定平台：mac | linux | windows
+just install-os mac
+
+# 或交互选择（just --choose 过滤显示 install-* 任务）
+just --choose install-
+```
+
+- 安装位置：macOS `/usr/local/bin`；Linux 优先 `~/.local/bin`（在 PATH 中时），否则 `/usr/local/bin`；Windows `%USERPROFILE%\.local\bin`（自动加入用户 PATH）。
+- 已安装过会**检测旧版本并提示升级**，然后覆盖旧二进制；全新安装会提示「未检测到旧版本」。
+- 安装目录可用 `BTAB_INSTALL_DIR` 环境变量覆盖。
+- 跨平台任务会互相拦截：在 macOS 上运行 `just install-os linux` 会报「只能在 Linux 上运行」。
+
+版本信息：`btab version` / `btab --version` 输出**版本号 + 构建时的短 commit + 构建时间**（由 just 构建时注入），例如：
+
+```
+btab 0.1.0-dev (commit: a6cedb9, built: 2026-12-23T12:02:40Z)
+```
+
 ## 快速开始
 
 ```bash
@@ -122,6 +148,7 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 | `btab config init [路径]` | 写入配置样例到默认/指定路径（已存在需 `--force`） |
 | `btab config path` | 打印配置文件路径 |
 | `btab completion bash\|zsh\|fish\|powershell` | 生成 shell 补全脚本（输出重定向到 `~/.bashrc` 等） |
+| `btab version` | 打印版本号（含构建 commit 与时间）；`--version` 等同 |
 
 所有命令支持 `--help`。错误输出到 stderr，正常输出到 stdout；`--json` 提供稳定字段供脚本消费。
 
