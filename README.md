@@ -94,6 +94,11 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 4. 内置默认值
 
 `btab config show` 可查看最终生效配置（不打印 Key）。
+- 配置文件路径遵循 **XDG 约定**（与 yazi / bat / fd / lsd 等主流工具一致）：
+  Linux/macOS 为 `$XDG_CONFIG_HOME/btab/config.toml`（默认 `~/.config/btab/config.toml`），
+  Windows 为 `%APPDATA%\btab\config.toml`；可用 `BTAB_CONFIG` 或 `--config` 覆盖。
+- **获取样例配置**：`btab config sample` 打印带注释的完整样例（可直接重定向保存），
+  `btab config init [路径]` 写入默认位置（已存在需 `--force`），`btab config path` 打印当前路径。
 - ⚠️ LLM 模式会把**粘贴的内容**发送到上述端点，介意隐私时用 `btab add --no-llm "…"` 强制离线。
 - LLM 调用失败会自动降级为正则模式，核心流程不会中断。
 
@@ -113,6 +118,9 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 | `btab export <path>` | 导出全部链接为 JSON/CSV（`--format json\|csv`，默认 json；已存在需 `--force`） |
 | `btab import <browser> [path]` | 导入书签：`chrome`/`edge`/`firefox`/`safari`，自动探测默认位置或指定路径（`--dry-run` 只预览不写库）；与手动粘贴去重合并，`manual` 来源优先保留 |
 | `btab config show` | 查看生效配置（不打印 Key） |
+| `btab config sample` | 打印配置样例（含注释，可重定向保存） |
+| `btab config init [路径]` | 写入配置样例到默认/指定路径（已存在需 `--force`） |
+| `btab config path` | 打印配置文件路径 |
 | `btab completion bash\|zsh\|fish\|powershell` | 生成 shell 补全脚本（输出重定向到 `~/.bashrc` 等） |
 
 所有命令支持 `--help`。错误输出到 stderr，正常输出到 stdout；`--json` 提供稳定字段供脚本消费。
