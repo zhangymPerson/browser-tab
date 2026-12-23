@@ -26,6 +26,9 @@ func NewRootCmd() *cobra.Command {
 
 	root.PersistentFlags().String("db", "", "SQLite 数据库路径（默认：平台标准路径）")
 	root.PersistentFlags().String("config", "", "配置文件路径（默认：~/.config/btab/config.toml）")
+	// Own completion command so unknown shells error cleanly instead
+	// of silently printing help (cobra's default does the latter).
+	root.CompletionOptions.DisableDefaultCmd = true
 
 	root.AddCommand(versionCmd())
 	root.AddCommand(configCmd())
@@ -40,6 +43,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(statsCmd())
 	root.AddCommand(importCmd())
 	root.AddCommand(exportCmd())
+	root.AddCommand(completionCmd())
 	return root
 }
 

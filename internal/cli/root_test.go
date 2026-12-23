@@ -47,3 +47,33 @@ func TestUnknownCommand(t *testing.T) {
 		t.Fatal("unknown subcommand should return an error")
 	}
 }
+
+func TestCompletionBash(t *testing.T) {
+	clearBTABEnv(t)
+	out, err := runCmd(t, "completion", "bash")
+	if err != nil {
+		t.Fatalf("completion bash: %v", err)
+	}
+	if !strings.Contains(out, "btab") {
+		t.Fatalf("bash completion should reference btab, got: %q", out[:min(len(out), 80)])
+	}
+}
+
+func TestCompletionFish(t *testing.T) {
+	clearBTABEnv(t)
+	out, err := runCmd(t, "completion", "fish")
+	if err != nil {
+		t.Fatalf("completion fish: %v", err)
+	}
+	if !strings.Contains(out, "complete") {
+		t.Fatalf("fish completion should contain complete directives, got: %q", out[:min(len(out), 80)])
+	}
+}
+
+func TestCompletionUnknownShell(t *testing.T) {
+	clearBTABEnv(t)
+	_, err := runCmd(t, "completion", "tcsh")
+	if err == nil {
+		t.Fatal("unsupported shell should error")
+	}
+}
