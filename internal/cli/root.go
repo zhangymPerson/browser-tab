@@ -1,0 +1,53 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+)
+
+// Version is the btab version, overridable at build time via
+// -ldflags "-X browser-tab/internal/cli.Version=...".
+var Version = "0.1.0-dev"
+
+// NewRootCmd builds the btab root command with its persistent flags and
+// subcommands. Errors are silenced here; Execute prints them to stderr.
+func NewRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "btab",
+		Short:         "从粘贴内容中提取链接，存入本地库，随时检索与打开",
+		Version:       Version,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+	}
+
+	root.PersistentFlags().String("db", "", "SQLite 数据库路径（默认：平台标准路径）")
+	root.PersistentFlags().String("config", "", "配置文件路径（默认：~/.config/btab/config.toml）")
+
+	root.AddCommand(versionCmd())
+	return root
+}
+
+func versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "打印版本号",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, _ []string) {
+			fmt.Fprintln(cmd.OutOrStdout(), Version)
+		},
+	}
+}
+
+// Execute runs the root command with os.Args[1:] and returns a process
+// exit code (0 success, 1 error). Errors go to stderr.
+func Execute() int {
+	root := NewRootCmd()
+	root.SetArgs(os.Args[1:])
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
