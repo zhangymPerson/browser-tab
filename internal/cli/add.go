@@ -11,14 +11,15 @@ import (
 	"browser-tab/internal/extract"
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
+	"browser-tab/internal/tui"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
 
 // readInput resolves the text to process: a positional arg, "-", or piped
-// stdin. When no arg is given and stdin is a terminal, the interactive
-// textarea lands in Task 8; for now that is an error.
+// stdin. When no arg is given and stdin is a terminal, an interactive
+// error is returned (used by extract; add has its own interactive path).
 func readInput(cmd *cobra.Command, args []string, interactiveErr string) (string, error) {
 	if len(args) == 1 && args[0] != "-" {
 		return args[0], nil
@@ -29,6 +30,34 @@ func readInput(cmd *cobra.Command, args []string, interactiveErr string) (string
 	b, err := io.ReadAll(cmd.InOrStdin())
 	if err != nil {
 		return "", err
+	}
+	return string(b), nil
+}
+
+// addInput resolves the text for `btab add`: a positional arg, explicit
+// "-" (stdin), gum-style interactive prompts on a TTY, or piped stdin.
+// A non-TTY stdin that provides nothing at all is an error.
+func addInput(cmd *cobra.Command, args []string) (string, error) {
+	if len(args) == 1 && args[0] != "-" {
+		return args[0], nil
+	}
+	if len(args) == 1 { // "-" : explicit stdin, regardless of TTY
+		b, err := io.ReadAll(cmd.InOrStdin())
+		return string(b), err
+	}
+	if tui.IsInteractive() {
+		single, _ := cmd.Flags().GetBool("input")
+		if single {
+			return tui.PromptSingleLine("粘贴一个链接，回车确认")
+		}
+		return tui.PromptMultiline("粘贴文本（含链接），Ctrl+D 或 Esc 确认")
+	}
+	b, err := io.ReadAll(cmd.InOrStdin())
+	if err != nil {
+		return "", err
+	}
+	if len(b) == 0 {
+		return "", errors.New("未提供文本且 stdin 非终端（无法交互输入），请用 btab add \"<文本>\" 或管道输入")
 	}
 	return string(b), nil
 }
@@ -48,7 +77,7 @@ func addCmd() *cobra.Command {
 			}
 			cfg.NoLLM, _ = cmd.Flags().GetBool("no-llm")
 
-			text, err := readInput(cmd, args, "未提供文本，且 stdin 是终端（交互输入将在后续版本提供），请改用 btab add \"<文本>\" 或管道输入")
+			text, err := addInput(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -119,6 +148,7 @@ func addCmd() *cobra.Command {
 		},
 	}
 	c.Flags().Bool("no-llm", false, "强制离线，不使用 LLM（当前版本无效果，保留给后续里程碑）")
+	c.Flags().Bool("input", false, "交互模式：单行输入（gum input 式）")
 	c.Flags().StringSlice("tag", nil, "标签，可多次指定（--tag a --tag b）")
 	c.Flags().String("title", "", "标题")
 	c.Flags().String("note", "", "备注")

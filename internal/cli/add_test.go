@@ -178,3 +178,17 @@ func TestExtractDryRun(t *testing.T) {
 		t.Fatalf("extract must not create the database, stat err = %v", err)
 	}
 }
+
+func TestNonInteractiveAdd(t *testing.T) {
+	// No args, stdin is not a TTY and provides no piped content at all
+	// (go test runs with /dev/null stdin): the add command must fail with
+	// a clear stderr hint, not hang or silently do nothing.
+	db := filepath.Join(t.TempDir(), "btab.db")
+	_, _, err := runCmdIO(t, "", "add", "--db", db)
+	if err == nil {
+		t.Fatal("add with no args and no piped input should error")
+	}
+	if !strings.Contains(err.Error(), "交互") {
+		t.Fatalf("error should hint at interactive usage, got: %q", err.Error())
+	}
+}
