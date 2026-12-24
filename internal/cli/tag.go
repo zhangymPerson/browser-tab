@@ -79,6 +79,30 @@ func tagCmd() *cobra.Command {
 	return c
 }
 
+// parseTags splits human-typed tag input ("go, 文档 、web") into clean tag
+// names: lowercased, trimmed, deduplicated, order preserved. Unlike
+// normalizeTags it does not cap the count — the user decides how many.
+func parseTags(s string) []string {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ',', '，', '、', ';', '；', ' ', '\t', '\n':
+			return true
+		}
+		return false
+	})
+	seen := map[string]bool{}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		n := strings.ToLower(strings.TrimSpace(f))
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
+}
+
 // normalizeTags cleans LLM-provided tag names for storage: lowercase,
 // trimmed, empty entries dropped, deduplicated in order, capped at five
 // (FR-6: 2-5 short tags; five is the hard ceiling).

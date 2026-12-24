@@ -369,3 +369,64 @@ func TestAnalyzeLinkHTTPError(t *testing.T) {
 		t.Fatalf("error = %v, want status 401 with upstream message", err)
 	}
 }
+
+func TestEditLinkSendsCurrentState(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		got = req.Messages[len(req.Messages)-1].Content
+		io.WriteString(w, `{"choices":[{"message":{"content":"{\"title\":\"Go 官方文档\",\"tags\":[\"go\",\"docs\"]}"}}]}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "sk-test", "m", 5*time.Second)
+	meta, err := c.EditLink(context.Background(), "https://go.dev/doc", "Go Doc", []string{"go", "手记"}, "删掉手记，加个 docs")
+	if err != nil {
+		t.Fatalf("EditLink: %v", err)
+	}
+	for _, want := range []string{"https://go.dev/doc", "当前标题：Go Doc", "当前标签：go, 手记", "修改要求：删掉手记，加个 docs"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("user message missing %q:\n%s", want, got)
+		}
+	}
+	if meta.Title != "Go 官方文档" || len(meta.Tags) != 2 {
+		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+func TestEditLinkReportsHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		io.WriteString(w, `{"error":{"message":"bad key"}}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "sk-test", "m", 5*time.Second)
+	if _, err := c.EditLink(context.Background(), "https://a.com", "", nil, "改标题"); err == nil ||
+		!strings.Contains(err.Error(), "bad key") {
+		t.Fatalf("expected upstream error, got %v", err)
+	}
+}
+
+func TestParseMetaDistinguishesMissingTags(t *testing.T) {
+	meta, err := ParseMeta([]byte(`{"title":"A"}`))
+	if err != nil {
+		t.Fatalf("ParseMeta: %v", err)
+	}
+	if meta.Tags != nil {
+		t.Errorf("absent tags should stay nil, got %#v", meta.Tags)
+	}
+	meta, err = ParseMeta([]byte(`{"title":"A","tags":[]}`))
+	if err != nil {
+		t.Fatalf("ParseMeta: %v", err)
+	}
+	if meta.Tags == nil || len(meta.Tags) != 0 {
+		t.Errorf("explicit empty tags should be non-nil empty, got %#v", meta.Tags)
+	}
+}

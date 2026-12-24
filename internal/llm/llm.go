@@ -105,9 +105,40 @@ func (c *Client) AnalyzeLink(ctx context.Context, url, title string) (Meta, erro
 	return meta, nil
 }
 
+// editLinkPrompt rewrites one link from a natural-language instruction. The
+// model returns the complete new state (not a diff) so the caller can apply
+// it verbatim and still keep the user in control via a confirmation.
+const editLinkPrompt = `你是书签整理助手。用户会给出一条修改要求，请据此输出该链接修改后的完整标题和完整标签集合。
+规则：
+- 只输出一个 JSON 对象，不要 markdown 代码块，不要任何额外文字：{"title":"...","tags":["..."]}
+- 标题用中文，不超过 20 字；标签 1-5 个，简短小写。
+- 要求删除的标签不要出现；要求新增的标签必须出现；没有提到的内容保持原样。
+- 用户要求清空标签时返回 "tags":[]。`
+
+// EditLink rewrites a link's title and tags from a natural-language
+// instruction ("标题改成 Go 官方文档，删掉 go，加个 docs"). The returned
+// Meta is the complete desired state: a nil Tags slice means the model did
+// not mention tags (keep the current ones), an empty non-nil slice means
+// clear them.
+func (c *Client) EditLink(ctx context.Context, url, title string, tags []string, instruction string) (Meta, error) {
+	user := "链接：" + url +
+		"\n当前标题：" + strings.TrimSpace(title) +
+		"\n当前标签：" + strings.Join(tags, ", ") +
+		"\n修改要求：" + strings.TrimSpace(instruction)
+	content, err := c.chat(ctx, editLinkPrompt, user)
+	if err != nil {
+		return Meta{}, err
+	}
+	meta, err := ParseMeta(content)
+	if err != nil {
+		return Meta{}, fmt.Errorf("llm response parse: %w (content: %s)", err, snippet(content))
+	}
+	return meta, nil
+}
+
 // chat posts one chat/completions request and returns the assistant text.
-// All transport/HTTP/protocol handling lives here so ExtractLinks and
-// AnalyzeLink share identical error reporting.
+// All transport/HTTP/protocol handling lives here so ExtractLinks,
+// AnalyzeLink and EditLink share identical error reporting.
 func (c *Client) chat(ctx context.Context, system, user string) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(map[string]any{

@@ -174,6 +174,23 @@ func (s *Store) AIAnalyzedURLs() (map[string]bool, error) {
 	return out, rows.Err()
 }
 
+// UpdateTitle replaces a link's title (an empty string clears it). Used by
+// `btab alter`.
+func (s *Store) UpdateTitle(linkID int64, title string) error {
+	res, err := s.db.Exec(`UPDATE links SET title = ? WHERE id = ?`, title, linkID)
+	if err != nil {
+		return fmt.Errorf("update title %d: %w", linkID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("链接不存在: %d", linkID)
+	}
+	return nil
+}
+
 // MarkAIAnalyzed records that an LLM has described this link, which is what
 // `btab import` consults to avoid analysing the same bookmark twice.
 func (s *Store) MarkAIAnalyzed(linkID int64) error {

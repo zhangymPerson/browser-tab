@@ -74,16 +74,17 @@ func metaBody(t *testing.T, title string, tags ...string) string {
 	return envelope(t, string(b))
 }
 
-// tagsAre reports whether the stored tags (returned sorted) match want,
-// ignoring order.
+// tagsAre reports whether the tags match want, ignoring order.
 func tagsAre(got []string, want ...string) bool {
 	sorted := append([]string(nil), want...)
 	sort.Strings(sorted)
-	if len(got) != len(sorted) {
+	have := append([]string(nil), got...)
+	sort.Strings(have)
+	if len(have) != len(sorted) {
 		return false
 	}
 	for i := range sorted {
-		if got[i] != sorted[i] {
+		if have[i] != sorted[i] {
 			return false
 		}
 	}

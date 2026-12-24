@@ -9,6 +9,7 @@ import (
 	"browser-tab/internal/model"
 
 	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -216,5 +217,35 @@ func TestMultilineWrapsLongURL(t *testing.T) {
 	}
 	if !strings.Contains(ansi.Strip(ta.View()), "example.com") {
 		t.Fatal("URL content missing from the rendered editor")
+	}
+}
+
+// Esc only cancels prompts that opted in (btab alter); `btab add` keeps
+// ignoring it so a stray Esc never discards typed text.
+func TestSingleLineModelEscCancel(t *testing.T) {
+	newModel := func(cancelable bool) singleLineModel {
+		ti := textinput.New()
+		ti.Focus()
+		return singleLineModel{ti: ti, cancelable: cancelable}
+	}
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+
+	ok, _ := newModel(true).Update(esc)
+	if got := ok.(singleLineModel); !got.canceled || !got.done {
+		t.Fatalf("cancelable prompt should cancel on Esc, got %+v", got)
+	}
+	if !strings.Contains(newModel(true).View(), "Esc 取消") {
+		t.Error("cancelable prompt should advertise Esc")
+	}
+	if strings.Contains(newModel(false).View(), "Esc 取消") {
+		t.Error("plain prompt should not advertise Esc")
+	}
+	plain, _ := newModel(false).Update(esc)
+	if got := plain.(singleLineModel); got.done || got.canceled {
+		t.Fatalf("plain prompt must ignore Esc, got %+v", got)
+	}
+	enter, _ := newModel(true).Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := enter.(singleLineModel); !got.done || got.canceled {
+		t.Fatalf("Enter should confirm, not cancel: %+v", got)
 	}
 }

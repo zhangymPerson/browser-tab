@@ -65,6 +65,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(listCmd())
 	root.AddCommand(rmCmd())
 	root.AddCommand(tagCmd())
+	root.AddCommand(alterCmd())
 	root.AddCommand(searchCmd())
 	root.AddCommand(openCmd())
 	root.AddCommand(statsCmd())

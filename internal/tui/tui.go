@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -87,6 +88,12 @@ func desiredTextareaHeight(ta textarea.Model, maxH int) int {
 type singleLineModel struct {
 	ti   textinput.Model
 	done bool
+	// canceled is set when the user pressed Esc on a cancelable prompt, so
+	// callers can tell "confirmed with this text" from "gave up".
+	canceled bool
+	// cancelable enables Esc; `btab add` keeps the old behaviour where Esc
+	// is just ignored (the text is what gets submitted).
+	cancelable bool
 }
 
 func (m singleLineModel) Init() tea.Cmd {
@@ -103,6 +110,12 @@ func (m singleLineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			m.done = true
 			return m, tea.Quit
+		case "esc":
+			if m.cancelable {
+				m.canceled = true
+				m.done = true
+				return m, tea.Quit
+			}
 		case "ctrl+c":
 			return m, tea.Quit
 		}
@@ -113,24 +126,49 @@ func (m singleLineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m singleLineModel) View() string {
+	if m.cancelable {
+		return m.ti.View() + "\n\n回车确认 · Esc 取消"
+	}
 	return m.ti.View() + "\n\n回车确认"
 }
+
+// ErrCanceled reports that the user aborted an interactive prompt (Esc).
+var ErrCanceled = errors.New("已取消")
 
 // PromptSingleLine collects one line of text (Enter confirms). For
 // `btab add --input`, gum input style.
 func PromptSingleLine(title string) (string, error) {
+	return promptLine(title, "", false)
+}
+
+// PromptSingleLineValue collects one line of text prefilled with initial,
+// so the user refines an existing value instead of retyping it. Esc cancels
+// (ErrCanceled), Enter confirms — used by `btab alter`.
+func PromptSingleLineValue(title, initial string) (string, error) {
+	return promptLine(title, initial, true)
+}
+
+func promptLine(title, initial string, cancelable bool) (string, error) {
 	ti := textinput.New()
 	ti.Placeholder = title
 	ti.CharLimit = 0
+	if initial != "" {
+		ti.SetValue(initial)
+		ti.CursorEnd()
+	}
 	w, _ := termSize()
 	ti.Width = inputWidth(w)
 	ti.Focus()
-	p := tea.NewProgram(singleLineModel{ti: ti}, tea.WithInput(stdin), tea.WithOutput(stdout))
+	p := tea.NewProgram(singleLineModel{ti: ti, cancelable: cancelable}, tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
 	if err != nil {
 		return "", err
 	}
-	return m.(singleLineModel).ti.Value(), nil
+	final := m.(singleLineModel)
+	if final.canceled {
+		return "", ErrCanceled
+	}
+	return final.ti.Value(), nil
 }
 
 // --- multiline input (gum write style) ---
