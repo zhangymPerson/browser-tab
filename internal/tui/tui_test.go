@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"browser-tab/internal/model"
 )
 
 // quietOutput keeps bubbletea rendering out of go test's stdout.
@@ -81,5 +83,38 @@ func TestPromptMultilineShowsConfirmHint(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "Ctrl+D 确认") || !strings.Contains(buf.String(), "Esc 取消") {
 		t.Errorf("rendered output should show confirm/cancel hints, got: %q", buf.String())
+	}
+}
+
+func TestRankLinksMultiTermFuzzy(t *testing.T) {
+	// "a b" must match http://asffsb.com (a and b as a non-contiguous
+	// subsequence, fzf-style) and must not require consecutive chars.
+	links := []model.LinkWithTags{
+		{Link: model.Link{URL: "https://example.com/xyz"}},
+		{Link: model.Link{URL: "http://asffsb.com"}},
+	}
+	ranked := RankLinks("a b", links)
+	if len(ranked) != 1 || ranked[0].Link.URL != "http://asffsb.com" {
+		t.Fatalf("RankLinks(a b) = %+v, want only asffsb", ranked)
+	}
+}
+
+func TestRankLinksStableTiebreakAndScore(t *testing.T) {
+	// Equal scores must keep the input order (which is freq-first from
+	// the store), and scores must be positive for matches.
+	links := []model.LinkWithTags{
+		{Link: model.Link{URL: "https://x.com/doc-a"}},
+		{Link: model.Link{URL: "https://x.com/doc-b"}},
+		{Link: model.Link{URL: "https://other.com/nothing"}},
+	}
+	ranked := RankLinks("doc", links)
+	if len(ranked) != 2 {
+		t.Fatalf("want 2 matches, got %+v", ranked)
+	}
+	if ranked[0].Link.URL != "https://x.com/doc-a" || ranked[1].Link.URL != "https://x.com/doc-b" {
+		t.Fatalf("stable tiebreak should keep original order, got %+v", ranked)
+	}
+	if ranked[0].Score <= 0 || ranked[1].Score <= 0 {
+		t.Fatalf("match scores should be positive, got %+v", ranked)
 	}
 }

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"sort"
 	"strings"
 
 	"browser-tab/internal/model"
@@ -29,6 +30,69 @@ func FuzzyMatch(query string, candidates []string) []int {
 		out[i] = m.Index
 	}
 	return out
+}
+
+// RankedLink pairs a link with its fuzzy match score (empty query yields
+// Score 0 for every link).
+type RankedLink struct {
+	Link  model.LinkWithTags
+	Score int
+}
+
+// linkHaystack builds the searchable text for a link: url, title, host
+// and tags joined with spaces, so a query term may match across fields
+// (fzf-style multi-field search).
+func linkHaystack(lw model.LinkWithTags) string {
+	s := lw.URL + " " + lw.Title
+	if lw.Host != "" {
+		s += " " + lw.Host
+	}
+	if len(lw.Tags) > 0 {
+		s += " " + strings.Join(lw.Tags, " ")
+	}
+	return s
+}
+
+// RankLinks ranks links by fuzzy relevance for query (fzf-style:
+// whitespace-separated terms, each a case-insensitive subsequence that
+// must all match; scores are summed across terms and measure match
+// quality). Results are ordered by score desc, and ties keep the input
+// order (which the store makes freq-first) via a stable sort. An empty
+// query returns all links unchanged.
+func RankLinks(query string, links []model.LinkWithTags) []RankedLink {
+	if query == "" {
+		out := make([]RankedLink, len(links))
+		for i, l := range links {
+			out[i] = RankedLink{Link: l}
+		}
+		return out
+	}
+	terms := strings.Fields(query)
+	hay := make([]string, len(links))
+	for i, l := range links {
+		hay[i] = linkHaystack(l)
+	}
+	hitCount := make([]int, len(links))
+	scores := make([]int, len(links))
+	for _, term := range terms {
+		for _, m := range fuzzy.Find(term, hay) {
+			hitCount[m.Index]++
+			scores[m.Index] += m.Score
+		}
+	}
+	scored := make([]RankedLink, 0, len(links))
+	for i := range links {
+		if hitCount[i] == len(terms) {
+			scored = append(scored, RankedLink{Link: links[i], Score: scores[i]})
+		}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].Score != scored[j].Score {
+			return scored[i].Score > scored[j].Score
+		}
+		return false // keep input order on ties
+	})
+	return scored
 }
 
 // linkItem adapts a link for bubbles list.

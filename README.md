@@ -62,8 +62,9 @@ btab add "看这篇 https://example.com/post/1 和 ftp://files.host/share，服�
 # 只提取不保存（干跑）
 btab extract --json "10.0.0.5:8080 https://example.com"
 
-# 检索（高频优先）
+# 检索（fzf 式模糊：空格分词、非连续子序列、按匹配度排序）
 btab search nginx
+btab search "a b"   # 命中 http://asffsb.com（含 a…b）
 
 # 打开链接（浏览器打开，使用频次 +1）
 btab open 12
@@ -134,9 +135,9 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 |---|---|
 | `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数进入多行交互（Ctrl+D/Esc 确认），`--input` 单行交互（回车确认） |
 | `btab extract [text\|-]` | 只提取不写库，调试规则用（`--no-llm` `--json`） |
-| `btab search [query]` | 检索（`--tag` `--limit` `--json`）；无参数或 `-i` 进入模糊选择器 |
+| `btab search [query]` | 检索（`--tag` `--limit` `--json`）；**fzf 式多关键词模糊匹配**（空格分词、非连续子序列、按匹配度排序，`btab search a b` 能命中 `asffsb.com`）；无参数或 `-i` 进入模糊选择器 |
 | `btab list` | 全部列出（`--tag` `--sort freq\|recent\|alpha` `--json`）；`-i` 进入模糊选择器 |
-| `btab open [id\|query]` | 浏览器打开，使用频次 +1；无参数或 `-i` 先模糊选择 |
+| `btab open [id\|query]` | 打开链接（浏览器）并累计使用频次；id 精确、关键字模糊（同 search 的 fzf 式匹配，取最佳命中）；无参数或 `-i` 先模糊选择 |
 | `btab tag <id> add\|rm <tag…>` | 管理标签 |
 | `btab rm <ids…>` | 删除链接（`--yes`） |
 | `btab stats` | 库统计概览（总数、标签数、Top 高频） |

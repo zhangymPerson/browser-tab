@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -53,11 +54,15 @@ func searchCmd() *cobra.Command {
 			}
 
 			k := args[0]
-			links, err := st.Search(k, tag, limit)
+			all, err := st.List("freq", tag)
 			if err != nil {
 				return err
 			}
-			return printLinks(cmd.OutOrStdout(), links, jsonOut)
+			ranked := tui.RankLinks(k, all)
+			if limit > 0 && len(ranked) > limit {
+				ranked = ranked[:limit]
+			}
+			return printRankedLinks(cmd.OutOrStdout(), k, ranked, jsonOut)
 		},
 	}
 	c.Flags().String("tag", "", "只检索带该标签的链接")
@@ -85,6 +90,46 @@ func printLinks(w io.Writer, links []model.LinkWithTags, jsonOut bool) error {
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n",
 			l.ID, l.URL, l.Title, strings.Join(l.Tags, ","), l.Freq, l.SeenCount, last)
+	}
+	return tw.Flush()
+}
+
+// printRankedLinks renders fuzzy search results (ranked by match score,
+// best first) with an extra MATCH column showing the fuzzy score. JSON
+// output keeps the stable LinkWithTags shape.
+func printRankedLinks(w io.Writer, query string, ranked []tui.RankedLink, jsonOut bool) error {
+	if jsonOut {
+		links := make([]model.LinkWithTags, len(ranked))
+		for i, r := range ranked {
+			links[i] = r.Link
+		}
+		b, err := json.MarshalIndent(links, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, string(b))
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tURL\tTITLE\tMATCH\tTAGS\tFREQ\tSEEN\tLAST_ACCESSED")
+	for _, r := range ranked {
+		l := r.Link
+		last := l.LastAccessedAt
+		if last == "" {
+			last = "-"
+		}
+		match := "-"
+		if query != "" {
+			// sahilm/fuzzy scores may go negative from gap penalties; the
+			// ranking already used the raw score, so clamp for display only.
+			if r.Score < 0 {
+				match = "0"
+			} else {
+				match = strconv.Itoa(r.Score)
+			}
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
+			l.ID, l.URL, l.Title, match, strings.Join(l.Tags, ","), l.Freq, l.SeenCount, last)
 	}
 	return tw.Flush()
 }

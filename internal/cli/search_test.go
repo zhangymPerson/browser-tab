@@ -272,6 +272,58 @@ func TestStats(t *testing.T) {
 	}
 }
 
+func TestSearchMultiTermFuzzy(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"http://asffsb.com", "https://example.com/xyz"} {
+		if _, _, err := st.UpsertLink(model.Link{URL: u, Scheme: "https", Host: "placeholder"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// "a b" must match asffsb.com (non-contiguous subsequence) and must
+	// not match example.com/xyz (no 'b' anywhere).
+	stdout, _, err := runCmdIO(t, "", "search", "--db", db, "a b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "asffsb.com") || strings.Contains(stdout, "example.com") {
+		t.Fatalf("search 'a b' should fuzzy-hit asffsb only, got: %q", stdout)
+	}
+}
+
+func TestOpenByQueryFuzzyMultiTerm(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.UpsertLink(model.Link{URL: "http://asffsb.com", Scheme: "http", Host: "asffsb.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var recorded []string
+	prev := openURL
+	openURL = func(u string) error { recorded = append(recorded, u); return nil }
+	defer func() { openURL = prev }()
+
+	if _, _, err := runCmdIO(t, "", "open", "--db", db, "a b"); err != nil {
+		t.Fatalf("open by multi-term fuzzy query should succeed, got %v", err)
+	}
+	if len(recorded) != 1 || recorded[0] != "http://asffsb.com" {
+		t.Fatalf("open should fuzzy-hit asffsb, got %v", recorded)
+	}
+}
+
 func TestSearchNoQueryNonTTY(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "btab.db")
 	if _, _, err := runCmdIO(t, "", "search", "--db", db); err == nil {

@@ -67,14 +67,15 @@ func openCmd() *cobra.Command {
 					return err
 				}
 			} else {
-				hits, err := st.Search(args[0], "", 1)
+				all, err := st.List("freq", "")
 				if err != nil {
 					return err
 				}
-				if len(hits) == 0 {
+				ranked := tui.RankLinks(args[0], all)
+				if len(ranked) == 0 {
 					return fmt.Errorf("未找到匹配的链接: %q", args[0])
 				}
-				lw = hits[0]
+				lw = ranked[0].Link
 			}
 
 			if err := st.Open(lw.ID); err != nil {
