@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
@@ -385,4 +386,33 @@ func tagList(t *testing.T, db string, id int64) []store.TagInfo {
 		t.Fatal(err)
 	}
 	return infos
+}
+
+// A slow gateway: the per-run --timeout must be what the client uses, and a
+// timeout must degrade to manual input with an actionable message.
+func TestAlterTimeoutFlagAndHint(t *testing.T) {
+	clearBTABEnv(t)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+	}))
+	defer slow.Close()
+	t.Setenv("BTAB_LLM_BASE_URL", slow.URL)
+	t.Setenv("BTAB_LLM_API_KEY", "sk-test")
+	db, id := alterFixture(t)
+	stubAlter(t, "改标题", "新标题", "go")
+
+	start := time.Now()
+	_, stderr, err := runCmdIO(t, "", "alter", "1", "--db", db, "--timeout", "50ms")
+	if err != nil {
+		t.Fatalf("alter: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("--timeout was ignored, took %v", elapsed)
+	}
+	if !strings.Contains(stderr, "llm 请求超时") || !strings.Contains(stderr, "llm_timeout") {
+		t.Errorf("timeout should be spelled out, got %q", stderr)
+	}
+	if lw := loadLink(t, db, id); lw.Title != "新标题" {
+		t.Fatalf("manual fallback should apply, got title %q", lw.Title)
+	}
 }

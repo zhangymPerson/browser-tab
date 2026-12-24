@@ -36,5 +36,5 @@ llm_model = "gpt-4o-mini"
 
 # LLM 请求超时（Go duration 格式，如 30s / 1m）。
 # 环境变量：BTAB_LLM_TIMEOUT
-llm_timeout = "30s"
+llm_timeout = "60s"
 `

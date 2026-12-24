@@ -141,7 +141,7 @@
   | `BTAB_LLM_BASE_URL` | `https://api.openai.com/v1` | 任意 **OpenAI 兼容**端点（OpenAI / DeepSeek / Moonshot / Ollama(`http://localhost:11434/v1`) / OneAPI 等），**不绑定具体实现** |
   | `BTAB_LLM_API_KEY` | 空 | 为空则 LLM 模式不启用 |
   | `BTAB_LLM_MODEL` | `gpt-4o-mini` | 模型名 |
-  | `BTAB_LLM_TIMEOUT` | `30s` | 单次调用超时 |
+  | `BTAB_LLM_TIMEOUT` | `60s` | 单次调用超时（慢网关可调大；`btab alter --timeout` 可单次覆盖） |
   | `BTAB_DB` | 见 FR-3 | 数据库路径 |
   | `BTAB_CONFIG` | `~/.config/btab/config.toml` | 配置文件路径 |
 - 优先级示例：`btab add --no-llm`（flag）→ `BTAB_LLM_API_KEY`（env）→ `config.toml`（file）→ 内置默认值。
@@ -181,7 +181,19 @@
 - **模糊搜索选择器（类 `gum filter`/`gum choose`）**：
   - `btab search` / `btab open` / `btab list`（无参数或 `-i`）：顶部输入框即时模糊过滤（bubbles textinput + 模糊匹配库），列表按频次/相关性排序，↑↓/j k 选择，回车确认（search 回显、open 直接打开并计数）。
 - 依赖：`github.com/charmbracelet/bubbletea`、`bubbles`、`lipgloss`、`github.com/sahilm/fuzzy`。
+- **选择器列表**：自绘滚动列表（每条 2 行：标题+URL / 标签），↑↓/`ctrl+p`/`ctrl+n`/`Home`/`End`/`PgUp`/`PgDn`，最多一屏 10 条，底部提示匹配数量；不再使用 `bubbles/list` 的分页（曾导致一屏一条、需用 ←/→ 翻页）。
+- **排序规则**：字面命中优先于散落的子序列命中（否则搜 `501` 会把只含 `50…0…1` 的链接排到真正含 `501` 的链接前面）；字面命中按字段加权：标签精确 > 标签包含 > 标题 > URL > 域名，同层内位置越靠前、命中在词首（`ui` 命中 `/ui#` 而非 `guide`）越优先；多关键词按空格分词、全部词都需命中（AND），分数累加，同分保持频次顺序（稳定排序）。
 - 工程约束：TUI 代码与核心逻辑解耦（internal/tui 只做「获取输入 / 返回选择结果」，不含业务逻辑），非交互路径始终可独立测试。
+
+### FR-12 标题与标签修改：`btab alter`（P1）
+
+- `btab alter [id|关键字…]`：单个数字参数按 id 直接定位；否则参数按空格合并为一个检索串，先模糊排序再在终端中选择要修改的那条（与 `open` 共用选择器与排序规则），非 TTY 时提示改用非交互参数。
+- **LLM 优先，自然语言修改**：配置 LLM 时只需一句话（如「标题改成 Go 官方文档，删掉 go，加个 docs」），模型返回**修改后的完整标题与标签集合**；展示 `标题: 旧 → 新` / `+ 标签` / `- 标签` 差异并要求 `Y/n` 确认后才落库。模型未返回 `tags` 字段视为「标签不改」，返回 `[]` 视为「清空标签」。
+- **手动兜底**：未配置 LLM、`--no-llm`、或模型调用失败/超时，自动降级为逐项输入（标题、标签），预填当前值，回车保持不变、`Esc` 取消；失败原因打印到 stderr。
+- **非交互入口**：`--title`、`--add-tags`、`--rm-tags`（逗号分隔），供脚本与批量操作；`--timeout` 可临时放宽本次 LLM 超时（慢网关）。
+- 落库：标题写 `links.title`；标签整体替换并记为 `manual` 来源，因此后续 `import --reanalyze` 只刷新 AI 标签、不会覆盖用户手改的结果。
+- 输出：每条变更逐项列出（`标题: 旧 → 新`、`+ 标签`、`- 标签`），无变化时提示「没有变化」。
+- 交互流程可测试：交互点（prompt / picker / TTY 判断）以包级变量注入，测试用脚本化桩驱动，不启动真实 TUI。
 
 ---
 

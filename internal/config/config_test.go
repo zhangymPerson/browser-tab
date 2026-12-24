@@ -50,8 +50,10 @@ func TestDefaults(t *testing.T) {
 	if cfg.LLMModel != "gpt-4o-mini" {
 		t.Errorf("default model = %q, want gpt-4o-mini", cfg.LLMModel)
 	}
-	if cfg.LLMTimeout != 30*time.Second {
-		t.Errorf("default timeout = %v, want 30s", cfg.LLMTimeout)
+	// 60s, not 30s: slow gateways regularly need more than half a minute and
+	// a too-tight default looked like "LLM 不可用" in practice.
+	if cfg.LLMTimeout != 60*time.Second {
+		t.Errorf("default timeout = %v, want 60s", cfg.LLMTimeout)
 	}
 	if cfg.DBPath != dp {
 		t.Errorf("default db path = %q, want %q", cfg.DBPath, dp)

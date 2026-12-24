@@ -113,7 +113,7 @@ pbpaste | btab add -
 export BTAB_LLM_API_KEY="sk-xxx"                    # 留空则禁用 LLM
 export BTAB_LLM_BASE_URL="https://api.deepseek.com/v1"   # OpenAI 兼容端点
 export BTAB_LLM_MODEL="deepseek-chat"               # 或用 gpt-4o-mini / ollama 模型
-export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
+export BTAB_LLM_TIMEOUT="60s"                       # 可选，默认 60s
 ```
 
 - 兼容一切 **OpenAI 兼容**端点：OpenAI / DeepSeek / Moonshot / Ollama(`http://localhost:11434/v1`) 等，不绑定具体实现。
@@ -148,9 +148,10 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 |---|---|
 | `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数进入多行交互（Ctrl+D/Esc 确认），`--input` 单行交互（回车确认）；输出会说明 LLM 解析成功/失败（成功时逐条列出标题、标签、备注） |
 | `btab extract [text\|-]` | 只提取不写库，调试规则用（`--no-llm` `--json`） |
-| `btab search [query]` | 检索（`--tag` `--limit` `--json`）；**fzf 式多关键词模糊匹配**（空格分词、非连续子序列、按匹配度排序，`btab search a b` 能命中 `asffsb.com`）；无参数或 `-i` 进入模糊选择器 |
+| `btab search [query]` | 检索（`--tag` `--limit` `--json`）；**fzf 式多关键词模糊匹配**（空格分词、非连续子序列、按匹配度排序，`btab search a b` 能命中 `asffsb.com`）；**字面命中优先**——`501` 命中的链接排在「50…0…1 散落匹配」之前，标签精确命中 > 标题 > URL > 域名 > 纯子序列；无参数或 `-i` 进入模糊选择器 |
 | `btab list` | 全部列出（`--tag` `--sort freq\|recent\|alpha` `--json`）；`-i` 进入模糊选择器。终端下每条一行不换行，过长内容用 `…` 截断并按终端宽度自适应；重定向/管道输出保留完整值 |
 | `btab open [id\|query]` | 打开链接（浏览器）并累计使用频次；id 精确、关键字模糊（同 search 的 fzf 式匹配，取最佳命中）；无参数或 `-i` 先模糊选择 |
+| `btab alter [id\|关键字…]` | 修改标题与标签：先模糊查找再选择（或直接给 id）；**配了 LLM 用一句话自然语言改**（「标题改成 Go 官方文档，删掉 go，加个 docs」），改前显示差异并要 Y/n 确认，LLM 失败自动降级为手动输入（预填当前值，回车保持不变、Esc 取消）；脚本可用 `--title` / `--add-tags` / `--rm-tags`（`--no-llm` `--timeout 2m` 临时放宽超时）。改动后的标签记为 `manual`，后续 `import --reanalyze` 不会覆盖 |
 | `btab tag <id> add\|rm <tag…>` | 管理标签 |
 | `btab rm <ids…>` | 删除链接（`--yes`） |
 | `btab stats` | 库统计概览（总数、标签数、Top 高频） |

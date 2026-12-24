@@ -78,7 +78,7 @@ func Load(dbFlag, configFlag string) (*Config, error) {
 	v.SetDefault("llm_base_url", "https://api.openai.com/v1")
 	v.SetDefault("llm_api_key", "")
 	v.SetDefault("llm_model", "gpt-4o-mini")
-	v.SetDefault("llm_timeout", "30s")
+	v.SetDefault("llm_timeout", "60s")
 
 	cfgPath := configFlag
 	if cfgPath == "" {

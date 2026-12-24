@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"browser-tab/internal/config"
 	"browser-tab/internal/llm"
@@ -63,6 +64,7 @@ func alterCmd() *cobra.Command {
 			}
 			opts.addTags, _ = cmd.Flags().GetString("add-tags")
 			opts.rmTags, _ = cmd.Flags().GetString("rm-tags")
+			opts.timeout, _ = cmd.Flags().GetDuration("timeout")
 			return alterEdit(cmd, st, cfg, lw, opts)
 		},
 	}
@@ -70,6 +72,7 @@ func alterCmd() *cobra.Command {
 	c.Flags().String("add-tags", "", "追加标签，逗号分隔（非交互）")
 	c.Flags().String("rm-tags", "", "删除标签，逗号分隔（非交互）")
 	c.Flags().Bool("no-llm", false, "即使配置了 LLM 也手动输入")
+	c.Flags().Duration("timeout", 0, "本次 LLM 调用超时（默认取配置 llm_timeout，慢网关可临时调大，如 2m）")
 	return c
 }
 
@@ -80,6 +83,8 @@ type alterOptions struct {
 	addTags  string
 	rmTags   string
 	noLLM    bool
+	// timeout overrides cfg.LLMTimeout for this run (0 = use the config).
+	timeout time.Duration
 }
 
 // alterTarget resolves which link to edit: a numeric arg is an id, otherwise
@@ -142,10 +147,10 @@ func alterEdit(cmd *cobra.Command, st *store.Store, cfg *config.Config, lw model
 		if instruction == "" {
 			return canceled(cmd)
 		}
-		title, tags, err := alterViaLLM(cmd, cfg, lw, instruction)
+		title, tags, err := alterViaLLM(cmd, cfg, lw, instruction, opts.timeout)
 		if err != nil {
 			// Degrade to manual input instead of failing the whole edit.
-			fmt.Fprintf(cmd.ErrOrStderr(), "LLM 修改失败（%v），改为手动输入\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "LLM 修改失败（%v），改为手动输入（两处都回车即保持不变）\n", err)
 		} else {
 			fmt.Fprintln(out, "AI 建议:")
 			printAlterDiff(out, lw, title, tags)
@@ -183,8 +188,11 @@ func alterEdit(cmd *cobra.Command, st *store.Store, cfg *config.Config, lw model
 }
 
 // alterViaLLM asks the model for the link's new title and tags.
-func alterViaLLM(cmd *cobra.Command, cfg *config.Config, lw model.LinkWithTags, instruction string) (string, []string, error) {
-	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout)
+func alterViaLLM(cmd *cobra.Command, cfg *config.Config, lw model.LinkWithTags, instruction string, timeout time.Duration) (string, []string, error) {
+	if timeout <= 0 {
+		timeout = cfg.LLMTimeout
+	}
+	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, timeout)
 	meta, err := client.EditLink(cmd.Context(), lw.URL, lw.Title, lw.Tags, instruction)
 	if err != nil {
 		return "", nil, err
@@ -207,7 +215,7 @@ func applyAlter(cmd *cobra.Command, st *store.Store, lw model.LinkWithTags, titl
 	title = strings.TrimSpace(title)
 	added, removed := diffTags(lw.Tags, tags)
 	if title == strings.TrimSpace(lw.Title) && len(added) == 0 && len(removed) == 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "#%d 没有变化\n", lw.ID)
+		fmt.Fprintf(cmd.OutOrStdout(), "#%d 没有变化（标题和标签都未改动）\n", lw.ID)
 		return nil
 	}
 	if title != strings.TrimSpace(lw.Title) {

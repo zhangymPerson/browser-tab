@@ -8,8 +8,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -164,7 +166,7 @@ func (c *Client) chat(ctx context.Context, system, user string) ([]byte, error) 
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("llm request %s: %w", c.Endpoint(), err)
+		return nil, c.transportError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
@@ -176,6 +178,19 @@ func (c *Client) chat(ctx context.Context, system, user string) ([]byte, error) 
 			resp.StatusCode, http.StatusText(resp.StatusCode), snippet(body))
 	}
 	return messageContent(body)
+}
+
+// transportError turns a failed round trip into one readable line. net/http
+// already reports the method and URL inside the error, so the endpoint must
+// not be prepended again; a timeout gets an actionable hint instead of a bare
+// "context deadline exceeded".
+func (c *Client) transportError(err error) error {
+	var nerr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &nerr) && nerr.Timeout()) {
+		return fmt.Errorf("llm 请求超时（%s 内无响应，endpoint %s）：可调大 llm_timeout 后重试，或先用 btab llm test 复现",
+			c.Timeout, c.Endpoint())
+	}
+	return fmt.Errorf("llm request failed: %w", err)
 }
 
 // maxBodyBytes caps how much of a response we read, so a runaway body

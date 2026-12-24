@@ -41,9 +41,29 @@ type RankedLink struct {
 	Score int
 }
 
+// linkFields is the searchable view of one link: a query term may match any
+// single field, so "agent dev" finds a link whose tags are agent and dev.
+type linkFields struct {
+	url, title, host string // lowercased
+	tags             []string
+	all              string
+}
+
+func fieldsOf(lw model.LinkWithTags) linkFields {
+	f := linkFields{
+		url:   strings.ToLower(lw.URL),
+		title: strings.ToLower(lw.Title),
+		host:  strings.ToLower(lw.Host),
+	}
+	for _, t := range lw.Tags {
+		f.tags = append(f.tags, strings.ToLower(t))
+	}
+	f.all = linkHaystack(lw)
+	return f
+}
+
 // linkHaystack builds the searchable text for a link: url, title, host
-// and tags joined with spaces, so a query term may match across fields
-// (fzf-style multi-field search).
+// and tags joined with spaces, so a fuzzy term may match across fields.
 func linkHaystack(lw model.LinkWithTags) string {
 	s := lw.URL + " " + lw.Title
 	if lw.Host != "" {
@@ -55,12 +75,26 @@ func linkHaystack(lw model.LinkWithTags) string {
 	return s
 }
 
-// RankLinks ranks links by fuzzy relevance for query (fzf-style:
-// whitespace-separated terms, each a case-insensitive subsequence that
-// must all match; scores are summed across terms and measure match
-// quality). Results are ordered by score desc, and ties keep the input
-// order (which the store makes freq-first) via a stable sort. An empty
-// query returns all links unchanged.
+// Ranking is tiered: a literal hit always beats a hit made of scattered
+// characters. Without this, "501" ranks a URL that merely contains 50…0…1
+// above the link that actually says 501.
+const (
+	tierTagExact = 6 // a tag is exactly the term: the most deliberate signal
+	tierTag      = 5
+	tierTitle    = 4
+	tierURL      = 3
+	tierHost     = 2
+	tierFuzzy    = 1 // subsequence only
+	// tierStride keeps tiers strictly ordered no matter how large the
+	// within-tier detail score is.
+	tierStride = 1 << 24
+)
+
+// RankLinks ranks links by relevance for query (fzf-style:
+// whitespace-separated terms, each of which must match somewhere in the
+// link; scores are summed across terms). Results are ordered by score desc,
+// and ties keep the input order (which the store makes freq-first) via a
+// stable sort. An empty query returns all links unchanged.
 func RankLinks(query string, links []model.LinkWithTags) []RankedLink {
 	if query == "" {
 		out := make([]RankedLink, len(links))
@@ -74,12 +108,27 @@ func RankLinks(query string, links []model.LinkWithTags) []RankedLink {
 	for i, l := range links {
 		hay[i] = linkHaystack(l)
 	}
-	hitCount := make([]int, len(links))
+	// Initialize with the pure subsequence score, then upgrade every link a
+	// term literally contains.
 	scores := make([]int, len(links))
+	hitCount := make([]int, len(links))
 	for _, term := range terms {
+		bestTerm := make([]int, len(links))
+		for i := range bestTerm {
+			bestTerm[i] = -1
+		}
 		for _, m := range fuzzy.Find(term, hay) {
-			hitCount[m.Index]++
-			scores[m.Index] += m.Score
+			bestTerm[m.Index] = max(m.Score, 0) + tierFuzzy*tierStride
+		}
+		lower := strings.ToLower(term)
+		for i, l := range links {
+			if s, ok := literalScore(fieldsOf(l), lower); ok && s > bestTerm[i] {
+				bestTerm[i] = s
+			}
+			if bestTerm[i] >= 0 {
+				hitCount[i]++
+				scores[i] += bestTerm[i]
+			}
 		}
 	}
 	scored := make([]RankedLink, 0, len(links))
@@ -95,6 +144,63 @@ func RankLinks(query string, links []model.LinkWithTags) []RankedLink {
 		return false // keep input order on ties
 	})
 	return scored
+}
+
+// literalScore scores a term that literally occurs in the link, picking the
+// most meaningful field it appears in and preferring earlier positions and
+// word starts.
+func literalScore(f linkFields, term string) (int, bool) {
+	if term == "" {
+		return 0, false
+	}
+	best, found := 0, false
+	consider := func(tier int, field string) {
+		pos := strings.Index(field, term)
+		if pos < 0 {
+			return
+		}
+		s := tier*tierStride + literalDetail(field, pos)
+		if !found || s > best {
+			best, found = s, true
+		}
+	}
+	for _, tag := range f.tags {
+		if tag == term {
+			s := tierTagExact * tierStride
+			if !found || s > best {
+				best, found = s, true
+			}
+			continue
+		}
+		consider(tierTag, tag)
+	}
+	consider(tierTitle, f.title)
+	consider(tierURL, f.url)
+	consider(tierHost, f.host)
+	return best, found
+}
+
+// literalDetail turns a match position into a within-tier score: earlier is
+// better, and a hit at a token boundary (start, "/", "-", ".", "#", "?" …)
+// beats one buried in the middle of a word.
+func literalDetail(field string, pos int) int {
+	d := 1_000_000 - 1_000*min(pos, 900)
+	if pos == 0 || !isWordChar(field[pos-1]) {
+		d += 400_000
+	}
+	return d
+}
+
+// isWordChar reports whether b can be part of a "word", used to detect token
+// boundaries in URLs and tags.
+func isWordChar(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	case b >= 0x80: // UTF-8 continuation/lead byte: treat CJK runs as words
+		return true
+	}
+	return false
 }
 
 // RankedLinks is RankLinks reduced to just the links, best first.

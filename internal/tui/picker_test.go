@@ -172,3 +172,67 @@ func TestPickViewScrolling(t *testing.T) {
 		t.Errorf("hint should report 30 matches, got:\n%s", last)
 	}
 }
+
+// Literal hits must outrank scattered ones: from a real report, searching
+// "501" put a link whose URL merely contained 3…2…5…0…0 first and the actual
+// "501" second.
+func TestRankLinksLiteralBeatsScatteredMatch(t *testing.T) {
+	// "501" appears only as separate characters here (50 … 1).
+	scattered := model.LinkWithTags{Link: model.Link{
+		URL:   "http://10.3.16.248:32500/ui#/debug?agentId=acme-sales-1",
+		Title: "acme-sales-assistant debug dev",
+	}}
+	literal := model.LinkWithTags{Link: model.Link{
+		URL:   "http://10.3.16.248:32501/order/501/detail",
+		Title: "订单 501 详情",
+	}}
+	got := RankedLinks("501", []model.LinkWithTags{scattered, literal})
+	if len(got) != 2 {
+		t.Fatalf("both links should match (fuzzy keeps the subsequence case), got %d", len(got))
+	}
+	if got[0].URL != literal.URL {
+		t.Fatalf("literal 501 should rank first, got %q", got[0].URL)
+	}
+}
+
+func TestRankLinksPrefersTagHit(t *testing.T) {
+	tagged := model.LinkWithTags{
+		Link: model.Link{URL: "https://example.com/a", Title: "示例"},
+		Tags: []string{"go"},
+	}
+	inText := model.LinkWithTags{Link: model.Link{
+		URL:   "https://go.dev/doc",
+		Title: "go 官方文档",
+	}}
+	got := RankedLinks("go", []model.LinkWithTags{inText, tagged})
+	if got[0].URL != tagged.URL {
+		t.Fatalf("exact tag should win, got %q", got[0].URL)
+	}
+}
+
+func TestRankLinksPrefersTokenStart(t *testing.T) {
+	pathStart := model.LinkWithTags{Link: model.Link{URL: "https://h.example/ui#/debug"}}
+	midWord := model.LinkWithTags{Link: model.Link{URL: "https://h.example/guide"}}
+	got := RankedLinks("ui", []model.LinkWithTags{midWord, pathStart})
+	if got[0].URL != pathStart.URL {
+		t.Fatalf("token-start hit should win, got %q", got[0].URL)
+	}
+}
+
+func TestRankLinksMultiTermStillRequiresAllTerms(t *testing.T) {
+	a := model.LinkWithTags{Link: model.Link{URL: "https://h.example/501/a"}, Tags: []string{"agent"}}
+	b := model.LinkWithTags{Link: model.Link{URL: "https://h.example/501/b"}}
+	got := RankedLinks("501 agent", []model.LinkWithTags{b, a})
+	if len(got) != 1 || got[0].URL != a.URL {
+		t.Fatalf("only the link with both terms should match, got %#v", got)
+	}
+}
+
+func TestLiteralDetailRewardsBoundaries(t *testing.T) {
+	start := literalDetail("ui/debug", 0)
+	boundary := literalDetail("x-ui/debug", 2)
+	buried := literalDetail("guidance", 2)
+	if !(start > boundary && boundary > buried) {
+		t.Fatalf("start=%d boundary=%d buried=%d", start, boundary, buried)
+	}
+}

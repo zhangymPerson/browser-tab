@@ -430,3 +430,33 @@ func TestParseMetaDistinguishesMissingTags(t *testing.T) {
 		t.Errorf("explicit empty tags should be non-nil empty, got %#v", meta.Tags)
 	}
 }
+
+// A dead endpoint must not print the URL twice and must say how to fix it.
+func TestTransportErrorMessages(t *testing.T) {
+	c := New("http://127.0.0.1:1/v1", "sk-test", "m", 50*time.Millisecond)
+	if _, err := c.ExtractLinks(context.Background(), "https://a.com"); err == nil {
+		t.Fatal("expected a connection error")
+	} else if msg := err.Error(); !strings.HasPrefix(msg, "llm request failed: ") ||
+		strings.Count(msg, "llm request") != 1 {
+		// net/http's own error already names the URL; we add a prefix once.
+		t.Errorf("unexpected message: %q", msg)
+	}
+
+	// A server that never answers exercises the timeout branch.
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer slow.Close()
+	tc := New(slow.URL+"/v1", "sk-test", "m", 50*time.Millisecond)
+	_, err := tc.ExtractLinks(context.Background(), "https://a.com")
+	if err == nil {
+		t.Fatal("expected a timeout")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "llm 请求超时") || !strings.Contains(msg, "llm_timeout") {
+		t.Errorf("timeout should be actionable, got %q", msg)
+	}
+	if strings.Count(msg, "chat/completions") > 1 {
+		t.Errorf("endpoint duplicated in %q", msg)
+	}
+}
