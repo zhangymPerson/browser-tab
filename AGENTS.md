@@ -20,7 +20,7 @@
 just                # format → test → build（提交前必须绿）
 just format         # gofmt -w . && go mod tidy
 just vet            # go vet ./...
-just test           # go test ./... -count=1
+just test           # go test ./... -count=1 -timeout 300s
 just build          # → bin/btab（带 version/commit/构建时间）
 just run -- --help  # 本地跑
 
@@ -28,8 +28,9 @@ go test ./internal/cli -run TestAlter -v   # 单个用例
 ```
 
 提交前的最低验证：`just`（或至少 `gofmt -l .` 无输出 + `go vet ./...` +
-`go test ./... -count=1` 全绿）。涉及 TUI/交互的改动请在**真实终端**里手工
-跑一遍（管道、`script`、CI 都测不出渲染问题）。
+`go test ./... -count=1 -timeout 300s` 全绿）。涉及 TUI/交互的改动**不要硬啃
+自动化**，跑完能自动化的部分后，把命令交回给用户在自己的终端里手验
+（管道、`script`、CI 都测不出渲染问题，还容易把会话卡住）。
 
 ## 目录与职责
 
@@ -91,16 +92,38 @@ go test ./internal/cli -run TestAlter -v   # 单个用例
   新增交互点时沿用这个模式，不要直接调 `tui.*`。
 - TTY 判断统一用 `tui.IsInteractive()`（stdin 是否终端），不要自己造。
 
+### 执行任何命令都必须带超时（血泪教训）
+真有这么一次：为了验证 `btab alter` 的交互路径，用 `script` 起了个半开终端，
+它一直等 stdin，于是整条命令挂了 **33 分钟**才发现。血的规定：
+
+- **每条** `go test` / 构建 / 脚本 / 一次性验证命令都要显式限时。
+  `go test` 自带 `-timeout`，默认 10m 太长，统一写短一点：
+  `go test ./... -count=1 -timeout 300s`；单个用例 `-run X -timeout 60s`。
+- 在 agent 工具层同时设超时（如 bash 工具的 `timeout` 参数、
+  `$env.NU_MCP_PROMOTE_AFTER`），保证「卡住会被杀掉」，而不是无限等。
+  宁可超时失败重跑，也不要静默阻塞。
+- 非交互命令一律**关掉 stdin**：`cmd < /dev/null`，避免某处读输入把进程挂住。
+- 起后台进程必须成对收尾：`cmd & pid=$!; …; kill $pid`，不留孤儿；能用
+  `httptest` 或一次性前台命令就别起后台服务。
+- macOS 没有 GNU `timeout`：用 `gtimeout`（coreutils），或
+  `perl -e 'alarm 30; exec @ARGV' cmd args…`。
+- 需要真实终端才能验证的东西（TUI 渲染、模糊选择器、`btab alter` 的交互分支、
+  真浏览器书签读取），**跑完自动化部分就提醒用户自己跑**，并给出可直接复制的
+  命令 + 预期输出；不要为了「验证」去反复折腾 pty / `script` / 真 TTY。
+
 ### 测试
-- 测试必须**无副作用、无网络**：`internal/cli` 的 `TestMain` 已把
-  `BTAB_CONFIG` / `BTAB_DB` 指向临时目录（否则开发者本机的真实配置会漏进
-  测试、偷偷发请求）；单个用例需要干净环境时用 `clearBTABEnv(t)`。
+- 必须在时限内跑完、**不读 stdin**、**无副作用、无网络**：`internal/cli`
+  的 `TestMain` 已把 `BTAB_CONFIG` / `BTAB_DB` 指向临时目录（否则开发者本机
+  的真实配置会漏进测试、偷偷发请求）；单个用例需要干净环境时用
+  `clearBTABEnv(t)`。
 - LLM 用 `httptest`：`llmServer(t, status, body)` / `metaServer(...)` /
   `envelope(t, content)`。
 - 断言用标准库 `testing`，不引入断言库；新增行为要带**失败用例**（降级、
   非法输入、上游报错）。
-- 交互流程用 `stubAlter(t, answers...)` 这类脚本化桩驱动，不要在测试里起
-  真 TUI。
+- 交互流程用 `stubAlter(t, answers...)` 这类脚本化桩驱动，**不要在测试里起
+  真 TUI**（既测不出渲染，又能把测试挂死）。
+- 不是所有功能都值得自动化：核心逻辑（提取、排序、store、LLM 降级、alter 的
+  状态变更）必须有测试；纯渲染/真终端交互手工验即可，别为此堆脆弱用例。
 
 ### 构建元信息
 - `Version` / `BuildCommit` / `BuildTime` 只由 `justfile` 的 `-ldflags` 注入，

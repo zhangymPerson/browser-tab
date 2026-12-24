@@ -29,9 +29,9 @@ format:
 vet:
     go vet ./...
 
-# 单元测试
+# 单元测试（带超时，避免某处等输入把任务挂死）
 test:
-    go test ./... -count=1
+    go test ./... -count=1 -timeout 300s
 
 # golangci-lint（可选，未安装会报错）
 lint:
