@@ -78,11 +78,11 @@ btab tag 12 add 运维 文档
 btab import chrome
 btab import firefox ~/.mozilla/firefox/xxxx.default/places.sqlite
 
-# 交互式 TUI（终端下）：类似 gum write 粘贴入库；单行类似 gum input
-btab add             # 多行编辑器
-btab add --input     # 单行输入
+# 交互式 TUI（终端下）：输入实时回显，类似 gum write 粘贴入库；单行类似 gum input
+btab add             # 多行编辑器：Ctrl+D 或 Esc 确认
+btab add --input     # 单行输入：回车确认
 
-# 交互式模糊搜索：输入即过滤，回车打开
+# 交互式模糊搜索：输入即过滤，回车打开（Ctrl+C 退出）
 btab search
 btab open
 ```
@@ -132,7 +132,7 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 
 | 命令 | 说明 |
 |---|---|
-| `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数或 `-i` 进入交互输入（`--input` 单行） |
+| `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数进入多行交互（Ctrl+D/Esc 确认），`--input` 单行交互（回车确认） |
 | `btab extract [text\|-]` | 只提取不写库，调试规则用（`--no-llm` `--json`） |
 | `btab search [query]` | 检索（`--tag` `--limit` `--json`）；无参数或 `-i` 进入模糊选择器 |
 | `btab list` | 全部列出（`--tag` `--sort freq\|recent\|alpha` `--json`）；`-i` 进入模糊选择器 |

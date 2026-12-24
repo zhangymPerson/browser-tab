@@ -16,6 +16,11 @@ import (
 // stdin is overridable so tests can inject scripted key input.
 var stdin io.Reader = os.Stdin
 
+// stdout is overridable so tests can capture or silence the rendered UI.
+// Output must not be discarded: users need to see what they type and how
+// to finish (Enter / Ctrl+D / Esc).
+var stdout io.Writer = os.Stdout
+
 // IsInteractive reports whether stdin is a terminal (a human at a
 // keyboard, not a pipe or a file).
 func IsInteractive() bool {
@@ -50,7 +55,7 @@ func (m singleLineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m singleLineModel) View() string {
-	return m.ti.View()
+	return m.ti.View() + "\n\n回车确认"
 }
 
 // PromptSingleLine collects one line of text (Enter confirms). For
@@ -60,7 +65,7 @@ func PromptSingleLine(title string) (string, error) {
 	ti.Placeholder = title
 	ti.CharLimit = 0
 	ti.Focus()
-	p := tea.NewProgram(singleLineModel{ti: ti}, tea.WithInput(stdin), tea.WithOutput(io.Discard))
+	p := tea.NewProgram(singleLineModel{ti: ti}, tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
 	if err != nil {
 		return "", err
@@ -96,7 +101,7 @@ func (m multilineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m multilineModel) View() string {
-	return m.ta.View()
+	return m.ta.View() + "\n\nCtrl+D 确认 · Esc 取消"
 }
 
 // PromptMultiline collects free-form text (Ctrl+D or Esc confirms).
@@ -108,7 +113,7 @@ func PromptMultiline(title string) (string, error) {
 	ta.CharLimit = 0
 	ta.SetHeight(10)
 	ta.Focus()
-	p := tea.NewProgram(multilineModel{ta: ta}, tea.WithInput(stdin), tea.WithOutput(io.Discard))
+	p := tea.NewProgram(multilineModel{ta: ta}, tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
 	if err != nil {
 		return "", err

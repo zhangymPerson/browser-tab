@@ -2,7 +2,6 @@ package tui
 
 import (
 	"errors"
-	"io"
 	"strings"
 
 	"browser-tab/internal/model"
@@ -145,7 +144,7 @@ func PickLinks(items []model.LinkWithTags) (model.LinkWithTags, error) {
 	if len(items) == 0 {
 		return model.LinkWithTags{}, errors.New("没有可选择的链接")
 	}
-	p := tea.NewProgram(newPickModel(items), tea.WithInput(stdin), tea.WithOutput(io.Discard))
+	p := tea.NewProgram(newPickModel(items), tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
 	if err != nil {
 		return model.LinkWithTags{}, err
