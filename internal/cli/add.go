@@ -90,20 +90,29 @@ func addCmd() *cobra.Command {
 			note, _ := cmd.Flags().GetString("note")
 
 			// LLM extraction with automatic regex fallback (FR-2). The
-			// core flow must never fail because the LLM did.
+			// core flow must never fail because the LLM did; llmNote carries
+			// the reason so the summary can say why regex mode was used.
 			mode := "regex"
 			llmUsed := false
+			llmNote := ""
 			var llmItems []model.LLMLink
 			if llm.Enabled(cfg.LLMAPIKey, cfg.NoLLM) {
 				client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout)
 				resp, err := client.ExtractLinks(context.Background(), text)
-				if err == nil && len(resp.Links) > 0 {
+				switch {
+				case err != nil:
+					llmNote = fmt.Sprintf("LLM 解析失败（%v），已用正则模式", err)
+				case len(resp.Links) == 0:
+					llmNote = "LLM 解析失败（未返回任何链接），已用正则模式"
+				default:
 					mode = "llm"
 					llmUsed = true
 					llmItems = resp.Links
-				} else {
-					fmt.Fprintln(cmd.ErrOrStderr(), "LLM 不可用，已用正则模式")
 				}
+			} else if cfg.NoLLM {
+				llmNote = "LLM 未启用（--no-llm），使用正则模式"
+			} else {
+				llmNote = "LLM 未启用（未配置 llm_api_key），使用正则模式"
 			}
 
 			// Build the candidate list: LLM results normalized, or the
@@ -180,7 +189,10 @@ func addCmd() *cobra.Command {
 				}
 				ids = append(ids, id)
 				if c.item != nil {
-					if err := st.AddTags(id, normalizeTags(c.item.Tags)); err != nil {
+					if err := st.TagAddAs(id, normalizeTags(c.item.Tags), store.TagSourceAI); err != nil {
+						return err
+					}
+					if err := st.MarkAIAnalyzed(id); err != nil {
 						return err
 					}
 				}
@@ -194,6 +206,32 @@ func addCmd() *cobra.Command {
 				Source: "add", Mode: mode, InputLen: len(text), LinkCount: len(cands),
 			})
 
+			// Report what the LLM contributed: on success, one block per
+			// link so the parsed title/tags are visible before saving is
+			// summarized; otherwise the single-line reason for regex mode.
+			out := cmd.OutOrStdout()
+			if mode == "llm" {
+				fmt.Fprintf(out, "LLM 解析成功（%s）：%d 条链接\n", cfg.LLMModel, len(cands))
+				n := 0
+				for _, c := range cands {
+					if c.item == nil {
+						continue
+					}
+					n++
+					fmt.Fprintf(out, "  %d. %s\n", n, c.e.URL)
+					fmt.Fprintf(out, "     标题: %s\n", orNone(c.item.Title))
+					fmt.Fprintf(out, "     标签: %s\n", orNone(strings.Join(normalizeTags(c.item.Tags), ", ")))
+					if note := strings.TrimSpace(c.item.Note); note != "" {
+						fmt.Fprintf(out, "     备注: %s\n", note)
+					}
+				}
+				if skipped > 0 {
+					fmt.Fprintf(out, "  （另有 %d 条链接无效，已跳过）\n", skipped)
+				}
+			} else {
+				fmt.Fprintln(out, llmNote)
+			}
+
 			var b strings.Builder
 			fmt.Fprintf(&b, "入库 %d 条，其中新增 %d 条 / 更新 %d 条", len(cands), inserted, updated)
 			if skipped > 0 {
@@ -202,7 +240,7 @@ func addCmd() *cobra.Command {
 			if len(tags) > 0 {
 				fmt.Fprintf(&b, "，tags: %s", strings.Join(tags, ", "))
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), b.String())
+			fmt.Fprintln(out, b.String())
 			return nil
 		},
 	}

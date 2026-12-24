@@ -66,32 +66,159 @@ func (s *Store) migrate() error {
 		}
 		return nil
 	}
-	// meta exists: schema already initialised. Future versions compare the
-	// recorded version against pending migrations here.
+	// meta exists: apply the migrations recorded after the stored version.
+	var version int
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		return fmt.Errorf("read schema_version: %w", err)
+	}
+	for i := version; i < len(migrations); i++ {
+		if _, err := s.db.Exec(migrations[i]); err != nil {
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+	}
 	return nil
 }
 
 // UpsertLink inserts a link or, on URL conflict, bumps seen_count and
 // merges title/origin per docs/sqlite-schema.md §4.2. Returns the row id
-// and whether this call inserted a new row.
+// and whether this call inserted a new row. Insert and update are two
+// statements so "newly inserted" is exact (comparing seen_count==1 lied
+// for links that existed but had never been counted twice).
 func (s *Store) UpsertLink(l model.Link) (int64, bool, error) {
-	var id, seen int64
-	err := s.db.QueryRow(`
+	id, inserted, err := s.insertLink(l)
+	if err != nil || inserted {
+		return id, inserted, err
+	}
+	err = s.db.QueryRow(`
+		UPDATE links SET
+			seen_count   = seen_count + 1,
+			last_seen_at = datetime('now'),
+			title        = COALESCE(NULLIF(?, ''), title),
+			origin       = CASE WHEN ? = 'manual' OR origin = 'manual' THEN 'manual' ELSE origin END
+		WHERE url = ?
+		RETURNING id`, l.Title, l.Origin, l.URL).Scan(&id)
+	if err != nil {
+		return 0, false, fmt.Errorf("update link: %w", err)
+	}
+	return id, false, nil
+}
+
+// insertLink performs the INSERT half of the upserts, reporting whether a
+// new row appeared (false means the URL already existed).
+func (s *Store) insertLink(l model.Link) (int64, bool, error) {
+	res, err := s.db.Exec(`
 		INSERT INTO links (url, raw_url, scheme, host, port, title, origin)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(url) DO UPDATE SET
-			seen_count   = links.seen_count + 1,
-			last_seen_at = datetime('now'),
-			title        = COALESCE(NULLIF(excluded.title, ''), links.title),
-			origin       = CASE WHEN excluded.origin = 'manual' OR links.origin = 'manual' THEN 'manual'
-			                    ELSE links.origin END
-		RETURNING id, seen_count`,
-		l.URL, l.RawURL, l.Scheme, l.Host, l.Port, l.Title, l.Origin,
-	).Scan(&id, &seen)
+		ON CONFLICT(url) DO NOTHING`,
+		l.URL, l.RawURL, l.Scheme, l.Host, l.Port, l.Title, l.Origin)
 	if err != nil {
-		return 0, false, fmt.Errorf("upsert link: %w", err)
+		return 0, false, fmt.Errorf("insert link: %w", err)
 	}
-	return id, seen == 1, nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("insert link: %w", err)
+	}
+	if n == 0 {
+		return 0, false, nil
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, false, fmt.Errorf("insert link: %w", err)
+	}
+	return id, true, nil
+}
+
+// UpsertImported writes one bookmarked link. Unlike UpsertLink it models
+// an import rather than a use: a repeated import overwrites the stored
+// title/origin (imports cover earlier imports, "manual" still wins) and
+// does not bump seen_count, so re-importing the same file is idempotent.
+func (s *Store) UpsertImported(l model.Link) (int64, bool, error) {
+	id, inserted, err := s.insertLink(l)
+	if err != nil || inserted {
+		return id, inserted, err
+	}
+	err = s.db.QueryRow(`
+		UPDATE links SET
+			raw_url      = ?,
+			scheme       = ?,
+			host         = ?,
+			port         = ?,
+			last_seen_at = datetime('now'),
+			title        = COALESCE(NULLIF(?, ''), title),
+			origin       = CASE WHEN origin = 'manual' THEN 'manual' ELSE ? END
+		WHERE url = ?
+		RETURNING id`, l.RawURL, l.Scheme, l.Host, l.Port, l.Title, l.Origin, l.URL).Scan(&id)
+	if err != nil {
+		return 0, false, fmt.Errorf("update imported link: %w", err)
+	}
+	return id, false, nil
+}
+
+// AIAnalyzedURLs returns the URLs an LLM has already described, so an
+// importer can skip work it has done before. Links only tagged by hand
+// (`btab tag add`) are not in the set and stay eligible for analysis.
+func (s *Store) AIAnalyzedURLs() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT url FROM links WHERE ai_analyzed_at IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("query tagged urls: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return nil, err
+		}
+		out[url] = true
+	}
+	return out, rows.Err()
+}
+
+// MarkAIAnalyzed records that an LLM has described this link, which is what
+// `btab import` consults to avoid analysing the same bookmark twice.
+func (s *Store) MarkAIAnalyzed(linkID int64) error {
+	if _, err := s.db.Exec(`UPDATE links SET ai_analyzed_at = datetime('now') WHERE id = ?`, linkID); err != nil {
+		return fmt.Errorf("mark analysed %d: %w", linkID, err)
+	}
+	return nil
+}
+
+// TagSource records who produced a link↔tag mapping. Provenance is what
+// lets `btab import` tell "the LLM already described this link" from "the
+// user tagged it by hand".
+type TagSource string
+
+const (
+	TagSourceManual TagSource = "manual" // btab tag / --tag / bookmark data
+	TagSourceAI     TagSource = "ai"     // LLM analysis
+)
+
+// SetTags makes names the link's complete tag set, dropping previous
+// mappings; import uses it so a fresh analysis replaces stale tags.
+// Names are lowercased and deduplicated.
+func (s *Store) SetTags(linkID int64, names []string) error {
+	if _, err := s.db.Exec(`DELETE FROM link_tags WHERE link_id = ?`, linkID); err != nil {
+		return fmt.Errorf("clear tags for %d: %w", linkID, err)
+	}
+	return s.SetTagsAs(linkID, names, TagSourceManual)
+}
+
+// SetTagsAs replaces the link's whole tag set with names recorded as src.
+func (s *Store) SetTagsAs(linkID int64, names []string, src TagSource) error {
+	if _, err := s.db.Exec(`DELETE FROM link_tags WHERE link_id = ?`, linkID); err != nil {
+		return fmt.Errorf("clear tags for %d: %w", linkID, err)
+	}
+	return s.TagAddAs(linkID, names, src)
+}
+
+// ReplaceTagsAs drops only the mappings that src produced, then adds names
+// as src again — used by import so a re-analysis refreshes AI tags while
+// leaving hand-made ones alone.
+func (s *Store) ReplaceTagsAs(linkID int64, names []string, src TagSource) error {
+	if _, err := s.db.Exec(`DELETE FROM link_tags WHERE link_id = ? AND source = ?`, linkID, string(src)); err != nil {
+		return fmt.Errorf("clear %s tags for %d: %w", src, linkID, err)
+	}
+	return s.TagAddAs(linkID, names, src)
 }
 
 // AddTags attaches tags to a link. Names are lowercased and deduplicated
@@ -100,8 +227,16 @@ func (s *Store) AddTags(linkID int64, names []string) error {
 	return s.TagAdd(linkID, names)
 }
 
-// TagAdd attaches tags to a link (lowercased, deduplicated).
+// TagAdd attaches manually-sourced tags to a link (lowercased, deduplicated).
 func (s *Store) TagAdd(linkID int64, names []string) error {
+	return s.TagAddAs(linkID, names, TagSourceManual)
+}
+
+// TagAddAs attaches tags recorded as coming from src. An existing mapping
+// keeps its original source: a manual tag stays manual even when the LLM
+// happens to produce the same name, so re-analysis never deletes a tag the
+// user added by hand.
+func (s *Store) TagAddAs(linkID int64, names []string, src TagSource) error {
 	seen := map[string]bool{}
 	for _, raw := range names {
 		n := strings.ToLower(strings.TrimSpace(raw))
@@ -112,7 +247,8 @@ func (s *Store) TagAdd(linkID int64, names []string) error {
 		if _, err := s.db.Exec(`INSERT INTO tags(name) VALUES (?) ON CONFLICT(name) DO NOTHING`, n); err != nil {
 			return fmt.Errorf("insert tag %q: %w", n, err)
 		}
-		if _, err := s.db.Exec(`INSERT OR IGNORE INTO link_tags(link_id, tag_id) SELECT ?, id FROM tags WHERE name = ?`, linkID, n); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO link_tags(link_id, tag_id, source) SELECT ?, id, ? FROM tags WHERE name = ?
+			ON CONFLICT(link_id, tag_id) DO NOTHING`, linkID, string(src), n); err != nil {
 			return fmt.Errorf("link tag %q: %w", n, err)
 		}
 	}
@@ -142,22 +278,44 @@ func (s *Store) TagRemove(linkID int64, names []string) (int64, error) {
 	return removed, nil
 }
 
-// Tags returns all tags of a link, ascending by name.
-func (s *Store) Tags(linkID int64) ([]string, error) {
-	rows, err := s.db.Query(`SELECT t.name FROM link_tags lt JOIN tags t ON t.id = lt.tag_id WHERE lt.link_id = ? ORDER BY t.name COLLATE NOCASE ASC`, linkID)
+// TagInfo is a tag together with who attached it.
+type TagInfo struct {
+	Name   string
+	Source TagSource
+}
+
+// TagList returns a link's tags ascending by name, with their origin, so
+// callers can show why import considers a link already analysed.
+func (s *Store) TagList(linkID int64) ([]TagInfo, error) {
+	rows, err := s.db.Query(`SELECT t.name, lt.source FROM link_tags lt
+		JOIN tags t ON t.id = lt.tag_id WHERE lt.link_id = ?
+		ORDER BY t.name COLLATE NOCASE ASC`, linkID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []TagInfo
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var ti TagInfo
+		if err := rows.Scan(&ti.Name, &ti.Source); err != nil {
 			return nil, err
 		}
-		out = append(out, n)
+		out = append(out, ti)
 	}
 	return out, rows.Err()
+}
+
+// Tags returns all tags of a link, ascending by name.
+func (s *Store) Tags(linkID int64) ([]string, error) {
+	list, err := s.TagList(linkID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(list))
+	for i, ti := range list {
+		out[i] = ti.Name
+	}
+	return out, nil
 }
 
 // BumpFreq increments freq and refreshes last_accessed_at (used by

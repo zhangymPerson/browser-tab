@@ -42,6 +42,16 @@ func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
 	}
 }
 
+// Endpoint returns the chat/completions URL to POST to. It tolerates a
+// configured base URL that already carries the path (many gateways paste
+// the full endpoint), which used to produce /chat/completions/chat/completions.
+func (c *Client) Endpoint() string {
+	if strings.HasSuffix(strings.ToLower(c.BaseURL), "/chat/completions") {
+		return c.BaseURL
+	}
+	return c.BaseURL + "/chat/completions"
+}
+
 // Enabled reports whether LLM extraction is active: an API key is set and
 // the --no-llm flag did not force the pure-regex path.
 func Enabled(apiKey string, noLLM bool) bool {
@@ -52,46 +62,153 @@ func Enabled(apiKey string, noLLM bool) bool {
 // Any transport, HTTP, or parse failure is returned as an error; the
 // caller degrades to the regex extractor on error.
 func (c *Client) ExtractLinks(ctx context.Context, text string) (model.LLMResponse, error) {
+	content, err := c.chat(ctx, systemPrompt, text)
+	if err != nil {
+		return model.LLMResponse{}, err
+	}
+	out, err := ParseJSON(content)
+	if err != nil {
+		return model.LLMResponse{}, fmt.Errorf("llm response parse: %w (content: %s)", err, snippet(content))
+	}
+	return out, nil
+}
+
+// linkMetaPrompt asks the model to describe one bookmark: a short title
+// and a few tags. Used by `btab import`, which analyses bookmarks one by
+// one instead of pasting a whole text blob.
+const linkMetaPrompt = `你是书签整理助手。针对给定的网页链接，给出不超过 20 字的中文标题，以及 1-5 个简短标签；若有原书签标题，尽量保留其含义。只输出一个 JSON 对象，不要 markdown 代码块，不要任何额外文字。格式：{"title":"...","tags":["..."],"note":""}`
+
+// Meta is the per-link analysis result returned by AnalyzeLink.
+type Meta struct {
+	Title string   `json:"title"`
+	Tags  []string `json:"tags"`
+	Note  string   `json:"note"`
+}
+
+// AnalyzeLink asks the model for a title and tags for a single bookmark.
+// The current browser title (if any) is passed as context so the model
+// refines it rather than inventing a new one. Errors are returned to the
+// caller, which keeps the bookmark's original title on failure.
+func (c *Client) AnalyzeLink(ctx context.Context, url, title string) (Meta, error) {
+	user := "链接：" + url
+	if t := strings.TrimSpace(title); t != "" {
+		user += "\n原书签标题：" + t
+	}
+	content, err := c.chat(ctx, linkMetaPrompt, user)
+	if err != nil {
+		return Meta{}, err
+	}
+	meta, err := ParseMeta(content)
+	if err != nil {
+		return Meta{}, fmt.Errorf("llm response parse: %w (content: %s)", err, snippet(content))
+	}
+	return meta, nil
+}
+
+// chat posts one chat/completions request and returns the assistant text.
+// All transport/HTTP/protocol handling lives here so ExtractLinks and
+// AnalyzeLink share identical error reporting.
+func (c *Client) chat(ctx context.Context, system, user string) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(map[string]any{
 		"model": c.Model,
 		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": text},
+			{"role": "system", "content": system},
+			{"role": "user", "content": user},
 		},
 		"temperature": 0,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
 	}); err != nil {
-		return model.LLMResponse{}, err
+		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/chat/completions", &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint(), &buf)
 	if err != nil {
-		return model.LLMResponse{}, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return model.LLMResponse{}, fmt.Errorf("llm request: %w", err)
+		return nil, fmt.Errorf("llm request %s: %w", c.Endpoint(), err)
 	}
 	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("llm response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, resp.Body)
-		return model.LLMResponse{}, fmt.Errorf("llm request: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("llm request: status %d (%s): %s",
+			resp.StatusCode, http.StatusText(resp.StatusCode), snippet(body))
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return model.LLMResponse{}, fmt.Errorf("llm response: %w", err)
+	return messageContent(body)
+}
+
+// maxBodyBytes caps how much of a response we read, so a runaway body
+// cannot exhaust memory.
+const maxBodyBytes = 4 << 20
+
+// chatEnvelope is the OpenAI-compatible chat/completions response shape.
+type chatEnvelope struct {
+	// Choices is a pointer so an explicit "choices":[] (a real but empty
+	// envelope) is distinguishable from a body that has no choices key at
+	// all (a gateway returning the model output directly).
+	Choices *[]struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Text string `json:"text"` // legacy completions fallback
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	} `json:"error"`
+}
+
+// messageContent unwraps the assistant text from a chat/completions
+// response. It is tolerant of gateways that answer with the model output
+// directly (a bare {"links":[...]} object or an array), in which case
+// the body itself is returned.
+func messageContent(body []byte) ([]byte, error) {
+	var env chatEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return body, nil // not an envelope: treat as raw model output
 	}
-	out, err := ParseJSON(body)
-	if err != nil {
-		return model.LLMResponse{}, fmt.Errorf("llm response parse: %w", err)
+	if env.Error != nil && env.Error.Message != "" {
+		return nil, fmt.Errorf("llm api error: %s (type %s)", env.Error.Message, env.Error.Type)
 	}
-	return out, nil
+	if env.Choices == nil {
+		// Not a chat/completions envelope: assume the body already is the
+		// structured output.
+		return body, nil
+	}
+	for _, ch := range *env.Choices {
+		if s := strings.TrimSpace(ch.Message.Content); s != "" {
+			return []byte(s), nil
+		}
+		if s := strings.TrimSpace(ch.Text); s != "" {
+			return []byte(s), nil
+		}
+	}
+	return nil, fmt.Errorf("llm response has no message content: %s", snippet(body))
+}
+
+// snippet renders a response body for an error message: whitespace
+// collapsed, truncated to keep stderr readable.
+func snippet(b []byte) string {
+	s := strings.Join(strings.Fields(string(b)), " ")
+	const max = 300
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	if s == "" {
+		return "(empty body)"
+	}
+	return s
 }
 
 // ParseJSON tolerantly parses model output: markdown code fences around
@@ -133,6 +250,64 @@ func ParseJSON(data []byte) (model.LLMResponse, error) {
 		return dropEmptyTags(model.LLMResponse{Links: arr}), nil
 	}
 	return model.LLMResponse{}, fmt.Errorf("invalid JSON: %s", truncate(raw))
+}
+
+// ParseMeta parses the single-link analysis reply. It accepts the plain
+// {"title":..,"tags":[..]} object, a fenced/annotated variant, and (when a
+// gateway still answers in extraction shape) {"links":[{...}]} or a bare
+// one-element array.
+func ParseMeta(data []byte) (Meta, error) {
+	raw := strings.TrimSpace(string(data))
+	raw = stripFence(raw)
+	if raw == "" {
+		return Meta{}, fmt.Errorf("empty model output")
+	}
+	start := strings.IndexAny(raw, "[{")
+	if start < 0 {
+		return Meta{}, fmt.Errorf("no JSON object or array found")
+	}
+	open := raw[start]
+	close := byte('}')
+	if open == '[' {
+		close = ']'
+	}
+	end := strings.LastIndexByte(raw, close)
+	if end < start {
+		return Meta{}, fmt.Errorf("unbalanced JSON")
+	}
+	raw = raw[start : end+1]
+
+	if open == '{' {
+		var m Meta
+		if err := json.Unmarshal([]byte(raw), &m); err == nil {
+			m.Tags = dropEmptyStrings(m.Tags)
+			if m.Title != "" || len(m.Tags) > 0 || m.Note != "" {
+				return m, nil
+			}
+		}
+	}
+
+	// Fall back to the extraction shape and keep the first link.
+	resp, err := ParseJSON([]byte(raw))
+	if err != nil {
+		return Meta{}, fmt.Errorf("invalid JSON: %s", truncate(raw))
+	}
+	if len(resp.Links) == 0 {
+		return Meta{}, fmt.Errorf("empty model output: %s", truncate(raw))
+	}
+	l := resp.Links[0]
+	return Meta{Title: l.Title, Tags: l.Tags, Note: l.Note}, nil
+}
+
+// dropEmptyStrings trims and removes blank entries.
+func dropEmptyStrings(in []string) []string {
+	out := in[:0]
+	for _, v := range in {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // stripFence removes a leading/trailing ```lang ... ``` code fence if the

@@ -181,3 +181,191 @@ func TestParseJSONGarbage(t *testing.T) {
 		}
 	}
 }
+
+// TestEndpointToleratesFullPath pins the base-URL normalization: gateways
+// are often configured with the whole /chat/completions path, which used
+// to be appended twice.
+func TestEndpointToleratesFullPath(t *testing.T) {
+	cases := map[string]string{
+		"https://h/v1":                   "https://h/v1/chat/completions",
+		"https://h/v1/":                  "https://h/v1/chat/completions",
+		"https://h/v1/chat/completions":  "https://h/v1/chat/completions",
+		"https://h/v1/Chat/Completions/": "https://h/v1/Chat/Completions",
+	}
+	for base, want := range cases {
+		c := New(base, "k", "m", time.Second)
+		if got := c.Endpoint(); got != want {
+			t.Errorf("Endpoint(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+// envelopeBody wraps model JSON in an OpenAI-compatible chat/completions
+// response, the shape every real endpoint returns.
+func envelopeBody(content string) string {
+	b, err := json.Marshal(map[string]any{
+		"choices": []map[string]any{
+			{"index": 0, "message": map[string]string{"role": "assistant", "content": content}},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// TestExtractLinksUnwrapsChatEnvelope is the regression test for the real
+// bug behind "LLM 不可用": the envelope was parsed as if it were the
+// model's JSON, so a live endpoint never worked.
+func TestExtractLinksUnwrapsChatEnvelope(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, envelopeBody("```json\n{\"links\":[{\"url\":\"https://x.com/a\",\"title\":\"XA\",\"tags\":[\"t\"]}]}\n```"))
+	}))
+	defer srv.Close()
+
+	c := testClient(srv.URL + "/v1")
+	resp, err := c.ExtractLinks(context.Background(), "see https://x.com/a")
+	if err != nil {
+		t.Fatalf("ExtractLinks: %v", err)
+	}
+	if gotPath != "/v1/chat/completions" {
+		t.Errorf("path = %q, want /v1/chat/completions", gotPath)
+	}
+	if len(resp.Links) != 1 || resp.Links[0].URL != "https://x.com/a" || resp.Links[0].Title != "XA" {
+		t.Fatalf("links = %+v, want single https://x.com/a titled XA", resp.Links)
+	}
+}
+
+// TestExtractLinksHTTPErrorShowsBody makes sure a rejected request
+// explains itself (status + body snippet) instead of a bare status.
+func TestExtractLinksHTTPErrorShowsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"error":{"message":"invalid api key","type":"auth"}}`)
+	}))
+	defer srv.Close()
+
+	_, err := testClient(srv.URL).ExtractLinks(context.Background(), "x")
+	if err == nil {
+		t.Fatal("expected an error for HTTP 401")
+	}
+	for _, want := range []string{"status 401", "invalid api key"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should contain %q", err, want)
+		}
+	}
+}
+
+// A 200 carrying an error object (some gateways do this) must also fail
+// with the upstream message.
+func TestExtractLinksAPIErrorField(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"error":{"message":"model deepseek-v9 not found","type":"invalid_request_error"}}`)
+	}))
+	defer srv.Close()
+
+	_, err := testClient(srv.URL).ExtractLinks(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "model deepseek-v9 not found") {
+		t.Fatalf("err = %v, want the upstream error message", err)
+	}
+}
+
+// An empty choices list is a contract violation and must say so.
+func TestExtractLinksEmptyChoices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer srv.Close()
+
+	_, err := testClient(srv.URL).ExtractLinks(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "no message content") {
+		t.Fatalf("err = %v, want a no-content error", err)
+	}
+}
+
+// --- per-link analysis (btab import) ---
+
+// AnalyzeLink must unwrap the chat envelope and return title + tags.
+func TestAnalyzeLinkParsesEnvelope(t *testing.T) {
+	var user string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role, Content string
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				user = m.Content
+			}
+		}
+		io.WriteString(w, envelopeBody(`{"title":"Go 文档","tags":["go","  ","文档"],"note":""}`))
+	}))
+	defer srv.Close()
+
+	c := testClient(srv.URL)
+	meta, err := c.AnalyzeLink(context.Background(), "https://go.dev/doc/", "Go Documentation")
+	if err != nil {
+		t.Fatalf("AnalyzeLink: %v", err)
+	}
+	if meta.Title != "Go 文档" {
+		t.Errorf("title = %q, want Go 文档", meta.Title)
+	}
+	if strings.Join(meta.Tags, ",") != "go,文档" {
+		t.Errorf("tags = %v, want blank entries dropped", meta.Tags)
+	}
+	if !strings.Contains(user, "https://go.dev/doc/") || !strings.Contains(user, "Go Documentation") {
+		t.Errorf("prompt should carry url and current title, got: %q", user)
+	}
+}
+
+func TestParseMetaVariants(t *testing.T) {
+	cases := map[string]struct {
+		raw       string
+		wantTitle string
+		wantTags  string
+	}{
+		"plain object": {`{"title":"标题","tags":["a","b"]}`, "标题", "a,b"},
+		"fenced":       {"```json\n{\"title\":\"标题\",\"tags\":[\"a\"]}\n```", "标题", "a"},
+		"chatty":       {`好的，结果如下：{"title":"标题","tags":["a"]} 希望有帮助`, "标题", "a"},
+		"links shape":  {`{"links":[{"url":"https://x.com","title":"标题","tags":["a"]}]}`, "标题", "a"},
+	}
+	for name, c := range cases {
+		got, err := ParseMeta([]byte(c.raw))
+		if err != nil {
+			t.Errorf("%s: ParseMeta: %v", name, err)
+			continue
+		}
+		if got.Title != c.wantTitle || strings.Join(got.Tags, ",") != c.wantTags {
+			t.Errorf("%s: got %q / %v, want %q / %q", name, got.Title, got.Tags, c.wantTitle, c.wantTags)
+		}
+	}
+}
+
+func TestParseMetaErrors(t *testing.T) {
+	for _, raw := range []string{"", "   ", "no json here"} {
+		if _, err := ParseMeta([]byte(raw)); err == nil {
+			t.Errorf("ParseMeta(%q) should fail", raw)
+		}
+	}
+}
+
+// An HTTP failure keeps the upstream detail so import can report it.
+func TestAnalyzeLinkHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		io.WriteString(w, `{"error":{"message":"Invalid token"}}`)
+	}))
+	defer srv.Close()
+	_, err := testClient(srv.URL).AnalyzeLink(context.Background(), "https://x.com", "")
+	if err == nil || !strings.Contains(err.Error(), "status 401") || !strings.Contains(err.Error(), "Invalid token") {
+		t.Fatalf("error = %v, want status 401 with upstream message", err)
+	}
+}

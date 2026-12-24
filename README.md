@@ -40,10 +40,10 @@ just --choose install-
 - 安装目录可用 `BTAB_INSTALL_DIR` 环境变量覆盖（指定目录需可写，否则明确报错）。
 - 跨平台任务会互相拦截：在 macOS 上运行 `just install-os linux` 会报「只能在 Linux 上运行」。
 
-版本信息：`btab version` / `btab --version` 输出**版本号 + 构建时的短 commit + 构建时间**（由 just 构建时注入），例如：
+版本信息：`btab version` / `btab --version` 输出**版本号 + 构建时的短 commit + 构建时间**（由 just 构建时注入，时间为构建机器的本地时区，格式 `YYYY-MM-DD hh:mm:ss`），例如：
 
 ```
-btab 0.1.0-dev (commit: a6cedb9, built: 2026-12-23T12:02:40Z)
+btab 0.1.0-dev (commit: a6cedb9, built: 2026-12-23 20:02:40)
 ```
 
 ## 快速开始
@@ -57,7 +57,11 @@ btab init
 
 # 粘贴一段内容并入库
 btab add "看这篇 https://example.com/post/1 和 ftp://files.host/share，服务在 10.0.0.5:8080"
-# → 入库 3 条链接：example.com/post/1、files.host/share、10.0.0.5:8080
+# → LLM 解析成功（gpt-4o-mini）：3 条链接
+#     1. https://example.com/post/1
+#        标题: Example 文章  标签: 博客, 示例
+#     …（每条链接一段：标题 / 标签 / 备注）
+# → 入库 3 条，其中新增 3 条 / 更新 0 条
 
 # 只提取不保存（干跑）
 btab extract --json "10.0.0.5:8080 https://example.com"
@@ -70,14 +74,21 @@ btab search "a b"   # 命中 http://asffsb.com（含 a…b）
 btab open 12
 
 # 查看全部
-btab list --sort freq
+btab list --sort freq   # 一条一行；URL/标题过长时按终端宽度以 … 截断（管道输出不截断）
 
 # 手动打标签
 btab tag 12 add 运维 文档
 
 # 导入浏览器书签（自动探测默认位置，也可指定文件）
-btab import chrome
+# 每条书签单独走 LLM：生成中文标题 + 标签；AI 已分析过的链接会被跳过
+# （手工 `btab tag add` 加的标签不算已分析，仍会分析，且不会被覆盖）
+btab import chrome        # macOS: ~/Library/Application Support/Google/Chrome/<profile>/Bookmarks
+btab import edge          # macOS: .../Microsoft Edge/<profile>/Bookmarks（Windows: %LOCALAPPDATA%\Microsoft\Edge\User Data）
 btab import firefox ~/.mozilla/firefox/xxxx.default/places.sqlite
+btab import chrome -v     # 逐条打印分析出的标题/标签
+btab import chrome --reanalyze  # 强制重新分析已有标签的链接（覆盖旧结果）
+btab import chrome --no-llm     # 完全离线：只保留浏览器原始标题
+btab import chrome --keep-tags  # 合并保留已有标签（默认覆盖）
 
 # 交互式 TUI（终端下）：输入实时回显，类似 gum write 粘贴入库；单行类似 gum input
 btab add             # 多行编辑器：Ctrl+D 或 Esc 确认
@@ -127,29 +138,35 @@ export BTAB_LLM_TIMEOUT="30s"                       # 可选，默认 30s
 - **获取样例配置**：`btab config sample` 打印带注释的完整样例（可直接重定向保存），
   `btab config init [路径]` 写入默认位置（已存在需 `--force`），`btab config path` 打印当前路径。
 - ⚠️ LLM 模式会把**粘贴的内容**发送到上述端点，介意隐私时用 `btab add --no-llm "…"` 强制离线。
-- LLM 调用失败会自动降级为正则模式，核心流程不会中断。
+- LLM 调用失败会自动降级为正则模式，核心流程不会中断；`btab add` 的错误行会带上**真实原因**（HTTP 状态 + 响应片段）。
+- **排查 LLM**：`btab llm test` 向配置的端点发一次真实请求，打印 endpoint / model / 耗时与提取结果；失败时原样打印上游错误并退出码 1。
+  `llm_base_url` 既可写 `https://host/v1`，也可直接写完整的 `https://host/v1/chat/completions`（不会重复拼接路径）。
 
 ## 命令参考
 
 | 命令 | 说明 |
 |---|---|
-| `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数进入多行交互（Ctrl+D/Esc 确认），`--input` 单行交互（回车确认） |
+| `btab add [text\|-]` | 提取链接并入库（`--no-llm` `--tag t` `--title` `--note`）；无参数进入多行交互（Ctrl+D/Esc 确认），`--input` 单行交互（回车确认）；输出会说明 LLM 解析成功/失败（成功时逐条列出标题、标签、备注） |
 | `btab extract [text\|-]` | 只提取不写库，调试规则用（`--no-llm` `--json`） |
 | `btab search [query]` | 检索（`--tag` `--limit` `--json`）；**fzf 式多关键词模糊匹配**（空格分词、非连续子序列、按匹配度排序，`btab search a b` 能命中 `asffsb.com`）；无参数或 `-i` 进入模糊选择器 |
-| `btab list` | 全部列出（`--tag` `--sort freq\|recent\|alpha` `--json`）；`-i` 进入模糊选择器 |
+| `btab list` | 全部列出（`--tag` `--sort freq\|recent\|alpha` `--json`）；`-i` 进入模糊选择器。终端下每条一行不换行，过长内容用 `…` 截断并按终端宽度自适应；重定向/管道输出保留完整值 |
 | `btab open [id\|query]` | 打开链接（浏览器）并累计使用频次；id 精确、关键字模糊（同 search 的 fzf 式匹配，取最佳命中）；无参数或 `-i` 先模糊选择 |
 | `btab tag <id> add\|rm <tag…>` | 管理标签 |
 | `btab rm <ids…>` | 删除链接（`--yes`） |
 | `btab stats` | 库统计概览（总数、标签数、Top 高频） |
 | `btab init` | 初始化数据库 |
 | `btab export <path>` | 导出全部链接为 JSON/CSV（`--format json\|csv`，默认 json；已存在需 `--force`） |
-| `btab import <browser> [path]` | 导入书签：`chrome`/`edge`/`firefox`/`safari`，自动探测默认位置或指定路径（`--dry-run` 只预览不写库）；与手动粘贴去重合并，`manual` 来源优先保留 |
+| `btab import <browser> [path]` | 导入书签：`chrome`/`edge`/`firefox`/`safari`，自动探测默认位置（含 `Default` / `Profile 1..N`）或指定路径；**逐条 LLM 分析**标题与标签（`-v` 逐条打印，`--no-llm` 离线，`--dry-run` 只预览）；**AI 已分析过**（`links.ai_analyzed_at`）默认跳过；手工标签不算已分析、也不会被分析覆盖（`--reanalyze` 强制重来，原位覆盖，AI 标签默认替换、`--keep-tags` 全部合并），不计 `seen_count`，`manual` 来源优先保留 |
 | `btab config show` | 查看生效配置（不打印 Key） |
 | `btab config sample` | 打印配置样例（含注释，可重定向保存） |
 | `btab config init [路径]` | 写入配置样例到默认/指定路径（已存在需 `--force`） |
 | `btab config path` | 打印配置文件路径 |
-| `btab completion bash\|zsh\|fish\|powershell` | 生成 shell 补全脚本（输出重定向到 `~/.bashrc` 等） |
+| `btab llm test [text]` | 测试 LLM 连通性：打印 endpoint/model/耗时与提取结果，失败时输出上游真实错误（退出码 1） |
+| `btab completion [bash\|zsh\|fish\|powershell]` | 生成 shell 补全脚本；不带参数时直接打印各 shell 的安装方法 |
 | `btab version` | 打印版本号（含构建 commit 与时间）；`--version` 等同 |
+
+> macOS 提示：Safari 与 Edge 的书签可能受系统隐私保护，若报 `operation not permitted`，
+> 到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」允许终端后重试，或把书签文件复制到可读位置再传给 `btab import <browser> <路径>`。
 
 所有命令支持 `--help`。错误输出到 stderr，正常输出到 stdout；`--json` 提供稳定字段供脚本消费。
 

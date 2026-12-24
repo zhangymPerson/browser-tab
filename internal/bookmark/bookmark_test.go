@@ -2,8 +2,10 @@ package bookmark
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -181,5 +183,76 @@ func TestParseSafari(t *testing.T) {
 func TestParseSafariInvalid(t *testing.T) {
 	if _, err := ParseSafari([]byte("<plist><dict></dict></plist>")); err != nil {
 		t.Fatalf("unexpected error on minimal plist: %v", err)
+	}
+}
+
+// --- default path detection ---
+
+// TestDetectEdgePathDarwin pins the macOS Edge location. Regression: the
+// Windows vendor dir "Microsoft/Edge" was reused on macOS, where the app
+// dir is "Microsoft Edge", so detection always came back empty.
+func TestDetectEdgePathDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific path layout")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	dir := filepath.Join(home, "Library", "Application Support", "Microsoft Edge", "Default")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "Bookmarks")
+	if err := os.WriteFile(want, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectEdgePath(); got != want {
+		t.Fatalf("DetectEdgePath() = %q, want %q", got, want)
+	}
+	if got := DetectChromePath(); got != "" {
+		t.Errorf("DetectChromePath() = %q, want empty (no Chrome profile)", got)
+	}
+}
+
+// ChromiumDefaultPath reports the conventional location even when the
+// file is missing, so the CLI error can show where detection looked.
+func TestChromiumDefaultPathReportsExpectedLocation(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific path layout")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, "Library", "Application Support", "Microsoft Edge", "Default", "Bookmarks")
+	if got := ChromiumDefaultPath("edge"); got != want {
+		t.Errorf("ChromiumDefaultPath(edge) = %q, want %q", got, want)
+	}
+	if got := DefaultPath("edge"); got != want {
+		t.Errorf("DefaultPath(edge) = %q, want %q", got, want)
+	}
+	if got := DetectEdgePath(); got != "" {
+		t.Errorf("DetectEdgePath() = %q, want empty when nothing exists", got)
+	}
+}
+
+// A multi-profile install keeps bookmarks under "Profile N"; detection
+// must fall back to those when "Default" is absent.
+func TestDetectEdgePathProfileFallback(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific path layout")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	dataDir := filepath.Join(home, "Library", "Application Support", "Microsoft Edge")
+	second := filepath.Join(dataDir, "Profile 2")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(second, "Bookmarks")
+	if err := os.WriteFile(want, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectEdgePath(); got != want {
+		t.Fatalf("DetectEdgePath() = %q, want the Profile 2 file %q", got, want)
 	}
 }

@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"browser-tab/internal/model"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestFuzzyMatch(t *testing.T) {
@@ -29,6 +32,23 @@ func TestFuzzyMatch(t *testing.T) {
 	}
 }
 
+func testLinks() []model.LinkWithTags {
+	return []model.LinkWithTags{
+		{Link: model.Link{ID: 1, URL: "https://archery.example/sqlquery", Title: "SQL 查询"}},
+		{Link: model.Link{ID: 2, URL: "https://alpha.example/doc", Title: "alpha 文档"}},
+		{Link: model.Link{ID: 3, URL: "https://beta.example/blog", Title: "beta 博客"}},
+	}
+}
+
+// typeKeys feeds s one rune at a time, like a human typing.
+func typeKeys(m pickModel, s string) pickModel {
+	for _, r := range s {
+		out, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = out.(pickModel)
+	}
+	return m
+}
+
 func TestPickLinks(t *testing.T) {
 	prev := stdin
 	stdin = strings.NewReader("ngx\r")
@@ -45,5 +65,110 @@ func TestPickLinks(t *testing.T) {
 	}
 	if got.ID != 1 || !strings.Contains(got.URL, "nginx") {
 		t.Errorf("PickLinks selected id=%d url=%q, want the top nginx link", got.ID, got.URL)
+	}
+}
+
+// TestPickLinksMultiTermQuery guards the interactive filter: "alpha doc"
+// must AND the terms, matching only the link that contains both.
+func TestPickLinksMultiTermQuery(t *testing.T) {
+	prev := stdin
+	stdin = strings.NewReader("alpha doc\r")
+	defer func() { stdin = prev }()
+
+	got, err := PickLinks(testLinks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 2 {
+		t.Errorf("PickLinks(alpha doc) selected id=%d url=%q, want id 2", got.ID, got.URL)
+	}
+}
+
+// TestPickViewShowsListNotPaginator guards the "•••" regression: every
+// match must be rendered as its own row instead of a one-item page.
+func TestPickViewShowsListNotPaginator(t *testing.T) {
+	m := newPickModel(testLinks())
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := out.(pickModel).View()
+
+	for _, lw := range testLinks() {
+		if !strings.Contains(view, lw.URL) {
+			t.Errorf("view should list %q, got:\n%s", lw.URL, view)
+		}
+	}
+	if strings.Contains(view, "•••") || strings.Contains(view, "•") {
+		t.Errorf("view should not page through one item at a time, got:\n%s", view)
+	}
+	if !strings.Contains(view, "3 条匹配") {
+		t.Errorf("hint should report 3 matches, got:\n%s", view)
+	}
+}
+
+// TestPickViewMultiTermFilter covers the interactive multi-term filter:
+// results are the AND of the whitespace-separated terms.
+func TestPickViewMultiTermFilter(t *testing.T) {
+	m := newPickModel(testLinks())
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = typeKeys(out.(pickModel), "alpha doc")
+
+	view := m.View()
+	if !strings.Contains(view, "alpha.example/doc") {
+		t.Errorf("view should keep the alpha doc link, got:\n%s", view)
+	}
+	if strings.Contains(view, "beta.example/blog") || strings.Contains(view, "archery.example") {
+		t.Errorf("single-term-only links must be filtered out, got:\n%s", view)
+	}
+	if !strings.Contains(view, "1 条匹配") {
+		t.Errorf("hint should report 1 match, got:\n%s", view)
+	}
+}
+
+// TestPickViewScrolling checks that long result sets scroll instead of
+// paging, and that the window follows the cursor.
+func TestPickViewScrolling(t *testing.T) {
+	items := make([]model.LinkWithTags, 30)
+	for i := range items {
+		n := i + 1
+		items[i] = model.LinkWithTags{Link: model.Link{
+			ID:    int64(n),
+			URL:   fmt.Sprintf("https://site%02d.example.com", n),
+			Title: fmt.Sprintf("链接 %02d", n),
+		}}
+	}
+	m := newPickModel(items)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = out.(pickModel)
+
+	rows := m.visibleRows()
+	if rows != pickMaxVisible {
+		t.Fatalf("visibleRows = %d, want %d", rows, pickMaxVisible)
+	}
+	first := m.View()
+	if !strings.Contains(first, "链接 01") {
+		t.Errorf("first page should start at link 01, got:\n%s", first)
+	}
+	if strings.Contains(first, fmt.Sprintf("链接 %02d", rows+1)) {
+		t.Errorf("first page should not show row %d, got:\n%s", rows+1, first)
+	}
+
+	// "j" is a filter character (not a cursor key), so only End/arrows
+	// move: typing 'q' or 'j' must stay searchable.
+	typed := typeKeys(newPickModel(items), "q")
+	if !strings.Contains(typed.ti.Value(), "q") || !strings.Contains(m.View(), "链接 01") {
+		t.Fatalf("typing q should go to the filter, got ti=%q", typed.ti.Value())
+	}
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	m = next.(pickModel)
+
+	last := m.View()
+	if !strings.Contains(last, "链接 30") {
+		t.Errorf("End should scroll to the last link, got:\n%s", last)
+	}
+	if strings.Contains(last, "链接 01 ") {
+		t.Errorf("scrolled view should hide the first rows, got:\n%s", last)
+	}
+	if !strings.Contains(last, "30 条匹配") {
+		t.Errorf("hint should report 30 matches, got:\n%s", last)
 	}
 }

@@ -213,6 +213,9 @@ func TestTagAddRemoveList(t *testing.T) {
 	if !strings.Contains(stdout, "web") || strings.Contains(stdout, "运维") {
 		t.Fatalf("tag list should show [web], got: %q", stdout)
 	}
+	if strings.Contains(stdout, "（AI）") {
+		t.Errorf("manual tags must not be marked as AI, got: %q", stdout)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}

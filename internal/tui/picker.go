@@ -2,14 +2,16 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
 	"browser-tab/internal/model"
 
-	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
 
@@ -95,15 +97,15 @@ func RankLinks(query string, links []model.LinkWithTags) []RankedLink {
 	return scored
 }
 
-// linkItem adapts a link for bubbles list.
-type linkItem struct {
-	title, desc string
-	lw          model.LinkWithTags
+// RankedLinks is RankLinks reduced to just the links, best first.
+func RankedLinks(query string, links []model.LinkWithTags) []model.LinkWithTags {
+	ranked := RankLinks(query, links)
+	out := make([]model.LinkWithTags, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.Link
+	}
+	return out
 }
-
-func (i linkItem) Title() string       { return i.title }
-func (i linkItem) Description() string { return i.desc }
-func (i linkItem) FilterValue() string { return i.lw.URL }
 
 func linkTitle(lw model.LinkWithTags) string {
 	if lw.Title != "" {
@@ -112,13 +114,36 @@ func linkTitle(lw model.LinkWithTags) string {
 	return lw.URL
 }
 
-// --- picker model: filter textinput on top, results list below ---
+// --- picker geometry and styles ---
+
+const (
+	pickMaxVisible = 10
+	// fallbackHeight is used when the terminal size is unknown (pipes,
+	// tests); the real size arrives via tea.WindowSizeMsg.
+	fallbackHeight = 24
+	// pickerChrome is the number of lines drawn outside the results: the
+	// filter input, a blank spacer and the hint line.
+	pickerChrome = 3
+	// pickRowLines is how many lines one result occupies: title + detail.
+	pickRowLines = 2
+)
+
+var (
+	pickCursorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("212")).Bold(true)
+	pickDescStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	pickHintStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+)
+
+// --- picker model: filter textinput on top, ranked results below ---
 
 type pickModel struct {
-	items     []model.LinkWithTags
-	urls      []string
+	items     []model.LinkWithTags // full library
+	filtered  []model.LinkWithTags // ranked matches for the current filter
 	ti        textinput.Model
-	list      list.Model
+	cursor    int // index into filtered
+	offset    int // first visible index into filtered
+	width     int
+	height    int
 	selected  model.LinkWithTags
 	done      bool
 	cancelled bool
@@ -126,84 +151,191 @@ type pickModel struct {
 
 func newPickModel(items []model.LinkWithTags) pickModel {
 	ti := textinput.New()
-	ti.Placeholder = "输入过滤词，↑↓ 选择，回车确认"
+	ti.Placeholder = "输入过滤词（空格分隔多个词），↑↓ 选择，回车确认"
 	ti.CharLimit = 0
 	ti.Focus()
-	urls := make([]string, len(items))
-	for i, it := range items {
-		urls[i] = it.URL
+	return pickModel{
+		items:    items,
+		filtered: RankedLinks("", items),
+		ti:       ti,
 	}
-	l := buildList(items, urls, "")
-	l.SetShowStatusBar(false)
-	l.SetShowTitle(false)
-	l.SetFilteringEnabled(false) // we drive filtering via FuzzyMatch
-	return pickModel{items: items, urls: urls, ti: ti, list: l}
 }
 
-func buildList(items []model.LinkWithTags, urls []string, query string) list.Model {
-	idx := FuzzyMatch(query, urls)
-	lis := make([]list.Item, 0, len(idx))
-	for _, i := range idx {
-		it := items[i]
-		lis = append(lis, linkItem{title: linkTitle(it), desc: strings.Join(it.Tags, ", "), lw: it})
+// visibleRows is how many results fit on screen, at least one.
+func (m pickModel) visibleRows() int {
+	h := m.height
+	if h <= 0 {
+		h = fallbackHeight
 	}
-	h := len(lis)
-	if h > 10 {
-		h = 10
+	rows := (h - pickerChrome) / pickRowLines
+	if rows > pickMaxVisible {
+		rows = pickMaxVisible
 	}
-	if h < 1 {
-		h = 1
+	if rows < 1 {
+		rows = 1
 	}
-	return list.New(lis, list.NewDefaultDelegate(), 80, h)
+	return rows
+}
+
+// clampCursor keeps the cursor inside the result set and scrolls the
+// window so that the cursor stays visible.
+func (m *pickModel) clampCursor() {
+	rows := m.visibleRows()
+	if len(m.filtered) == 0 {
+		m.cursor, m.offset = 0, 0
+		return
+	}
+	if m.cursor > len(m.filtered)-1 {
+		m.cursor = len(m.filtered) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+rows {
+		m.offset = m.cursor - rows + 1
+	}
+	maxOffset := len(m.filtered) - rows
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.offset > maxOffset {
+		m.offset = maxOffset
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+}
+
+// rebuild re-ranks the results for the current filter (multi-term fuzzy
+// matching, same as `btab search`) and resets the cursor to the best hit.
+func (m *pickModel) rebuild() {
+	m.filtered = RankedLinks(m.ti.Value(), m.items)
+	m.cursor = 0
+	m.offset = 0
+	m.clampCursor()
 }
 
 func (m pickModel) Init() tea.Cmd { return textinput.Blink }
 
+// pickNavKeys move the cursor; every other key is typed into the filter
+// (so "q", "/", "j" and friends stay searchable).
+var pickNavKeys = map[string]bool{
+	"up": true, "ctrl+p": true, "down": true, "ctrl+n": true,
+	"pgup": true, "pgdown": true, "home": true, "end": true,
+}
+
 func (m pickModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.clampCursor()
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "enter":
-			if si := m.list.SelectedItem(); si != nil {
-				m.selected = si.(linkItem).lw
+			if len(m.filtered) > 0 {
+				m.selected = m.filtered[m.cursor]
 			}
 			m.done = true
 			return m, tea.Quit
 		case "esc", "ctrl+c":
 			m.cancelled = true
 			return m, tea.Quit
+		case "up", "ctrl+p":
+			m.cursor--
+			m.clampCursor()
+			return m, nil
+		case "down", "ctrl+n":
+			m.cursor++
+			m.clampCursor()
+			return m, nil
+		case "pgup":
+			m.cursor -= m.visibleRows()
+			m.clampCursor()
+			return m, nil
+		case "pgdown":
+			m.cursor += m.visibleRows()
+			m.clampCursor()
+			return m, nil
+		case "home":
+			m.cursor = 0
+			m.clampCursor()
+			return m, nil
+		case "end":
+			m.cursor = len(m.filtered) - 1
+			m.clampCursor()
+			return m, nil
+		}
+		if pickNavKeys[msg.String()] {
+			return m, nil
 		}
 	}
 
-	// textinput consumes typing; on every change rebuild the filtered list,
-	// preserving the cursor position.
-	cursor := m.list.Index()
-	var cmds []tea.Cmd
+	// Everything else feeds the filter input; on every change re-rank,
+	// which naturally scrolls back to the best match.
+	prev := m.ti.Value()
 	var cmd tea.Cmd
 	m.ti, cmd = m.ti.Update(msg)
-	if cmd != nil {
-		cmds = append(cmds, cmd)
+	if m.ti.Value() != prev {
+		m.rebuild()
 	}
-	m.list = buildList(m.items, m.urls, m.ti.Value())
-	if n := len(m.list.Items()); n > 0 && cursor > n-1 {
-		cursor = n - 1
+	return m, cmd
+}
+
+// truncateLine clips s to width terminal cells (wide CJK runes included).
+func truncateLine(s string, width int) string {
+	if width <= 0 || s == "" {
+		return ""
 	}
-	m.list.Select(cursor)
-	var lcmd tea.Cmd
-	m.list, lcmd = m.list.Update(msg)
-	if lcmd != nil {
-		cmds = append(cmds, lcmd)
-	}
-	return m, tea.Batch(cmds...)
+	return ansi.Truncate(s, width, "…")
 }
 
 func (m pickModel) View() string {
-	return m.ti.View() + "\n" + m.list.View()
+	width := m.width
+	if width <= 0 {
+		width = 80
+	}
+	rows := m.visibleRows()
+
+	var b strings.Builder
+	b.WriteString(m.ti.View())
+	b.WriteString("\n\n")
+
+	if len(m.filtered) == 0 {
+		b.WriteString("  " + pickDescStyle.Render("（无匹配）") + "\n")
+	} else {
+		end := m.offset + rows
+		if end > len(m.filtered) {
+			end = len(m.filtered)
+		}
+		for i := m.offset; i < end; i++ {
+			lw := m.filtered[i]
+			title := truncateLine(linkTitle(lw), width-2)
+			if i == m.cursor {
+				b.WriteString(pickCursorStyle.Render("❯ ") + pickCursorStyle.Render(title) + "\n")
+			} else {
+				b.WriteString("  " + title + "\n")
+			}
+			desc := truncateLine(strings.Join(lw.Tags, " · "), width-2)
+			b.WriteString("  " + pickDescStyle.Render(desc) + "\n")
+		}
+	}
+
+	hint := fmt.Sprintf("%d 条匹配 · ↑↓ 选择 · 回车打开 · Esc 取消", len(m.filtered))
+	if len(m.filtered) == 0 {
+		hint = "无匹配 · Backspace 删除过滤词 · Esc 取消"
+	}
+	b.WriteString(pickHintStyle.Render(hint))
+	return b.String()
 }
 
-// PickLinks presents items in a filterable list (gum filter style) and
-// returns the user's selection. Cancel (esc/ctrl+c) or an empty match
-// on Enter is an error.
+// PickLinks presents items in a filterable, ranked list (gum filter
+// style) and returns the user's selection. Cancel (esc/ctrl+c) or an
+// empty match on Enter is an error.
 func PickLinks(items []model.LinkWithTags) (model.LinkWithTags, error) {
 	if len(items) == 0 {
 		return model.LinkWithTags{}, errors.New("没有可选择的链接")

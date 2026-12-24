@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
@@ -18,9 +17,11 @@ import (
 
 func searchCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "search [关键字]",
+		Use:   "search [关键字...]",
 		Short: "检索链接（url/标题/域名/标签，频次优先）",
-		Args:  cobra.MaximumNArgs(1),
+		Long:  "检索链接（url/标题/域名/标签，频次优先）。\n\n多个关键字用空格分隔，表示“同时包含”这些词（每个词都是一次模糊匹配），\n例如 btab search go doc 只会返回同时命中 go 和 doc 的链接。",
+		// Space-separated terms are one AND query (fzf style).
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig(cmd)
 			if err != nil {
@@ -53,7 +54,7 @@ func searchCmd() *cobra.Command {
 				return printLinks(cmd.OutOrStdout(), []model.LinkWithTags{picked}, false)
 			}
 
-			k := args[0]
+			k := strings.Join(args, " ")
 			all, err := st.List("freq", tag)
 			if err != nil {
 				return err
@@ -81,17 +82,20 @@ func printLinks(w io.Writer, links []model.LinkWithTags, jsonOut bool) error {
 		fmt.Fprintln(w, string(b))
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tURL\tTITLE\tTAGS\tFREQ\tSEEN\tLAST_ACCESSED")
+	rows := make([][]string, 0, len(links))
 	for _, l := range links {
 		last := l.LastAccessedAt
 		if last == "" {
 			last = "-"
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			l.ID, l.URL, l.Title, strings.Join(l.Tags, ","), l.Freq, l.SeenCount, last)
+		rows = append(rows, []string{
+			strconv.FormatInt(l.ID, 10), l.URL, l.Title, strings.Join(l.Tags, ","),
+			strconv.FormatInt(l.Freq, 10), strconv.FormatInt(l.SeenCount, 10), last,
+		})
 	}
-	return tw.Flush()
+	return writeTable(w,
+		[]string{"ID", "URL", "TITLE", "TAGS", "FREQ", "SEEN", "LAST_ACCESSED"},
+		rows, []tableFlex{{col: 1, weight: 4}, {col: 2, weight: 3}, {col: 3, weight: 2}}, outputWidth(w))
 }
 
 // printRankedLinks renders fuzzy search results (ranked by match score,
@@ -110,8 +114,7 @@ func printRankedLinks(w io.Writer, query string, ranked []tui.RankedLink, jsonOu
 		fmt.Fprintln(w, string(b))
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tURL\tTITLE\tMATCH\tTAGS\tFREQ\tSEEN\tLAST_ACCESSED")
+	rows := make([][]string, 0, len(ranked))
 	for _, r := range ranked {
 		l := r.Link
 		last := l.LastAccessedAt
@@ -128,8 +131,12 @@ func printRankedLinks(w io.Writer, query string, ranked []tui.RankedLink, jsonOu
 				match = strconv.Itoa(r.Score)
 			}
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			l.ID, l.URL, l.Title, match, strings.Join(l.Tags, ","), l.Freq, l.SeenCount, last)
+		rows = append(rows, []string{
+			strconv.FormatInt(l.ID, 10), l.URL, l.Title, match,
+			strings.Join(l.Tags, ","), strconv.FormatInt(l.Freq, 10), strconv.FormatInt(l.SeenCount, 10), last,
+		})
 	}
-	return tw.Flush()
+	return writeTable(w,
+		[]string{"ID", "URL", "TITLE", "MATCH", "TAGS", "FREQ", "SEEN", "LAST_ACCESSED"},
+		rows, []tableFlex{{col: 1, weight: 4}, {col: 2, weight: 3}, {col: 4, weight: 2}}, outputWidth(w))
 }

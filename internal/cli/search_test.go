@@ -2,6 +2,7 @@ package cli
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -328,5 +329,100 @@ func TestSearchNoQueryNonTTY(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "btab.db")
 	if _, _, err := runCmdIO(t, "", "search", "--db", db); err == nil {
 		t.Fatal("search without a query and without a TTY should error")
+	}
+}
+
+// TestSearchMultiTermArgs covers unquoted multi-term queries: `btab
+// search a b` must AND the terms just like `btab search "a b"`.
+func TestSearchMultiTermArgs(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []model.Link{
+		{URL: "https://alpha.example/doc", Scheme: "https", Host: "alpha.example"},
+		{URL: "https://alpha.example/blog", Scheme: "https", Host: "alpha.example"},
+		{URL: "https://beta.example/doc", Scheme: "https", Host: "beta.example"},
+	} {
+		if _, _, err := st.UpsertLink(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runCmdIO(t, "", "search", "--db", db, "--json", "alpha", "doc")
+	if err != nil {
+		t.Fatalf("search with two args should succeed, got %v", err)
+	}
+	if !strings.Contains(stdout, "alpha.example/doc") {
+		t.Fatalf("search 'alpha doc' should hit alpha.example/doc, got: %q", stdout)
+	}
+	for _, unwanted := range []string{"alpha.example/blog", "beta.example/doc"} {
+		if strings.Contains(stdout, unwanted) {
+			t.Fatalf("search 'alpha doc' must NOT hit %q, got: %q", unwanted, stdout)
+		}
+	}
+}
+
+// TestOpenMultiTermArgs covers `btab open a b` (terms passed as separate
+// args, not one quoted string).
+func TestOpenMultiTermArgs(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.UpsertLink(model.Link{URL: "https://asffsb.com", Scheme: "https", Host: "asffsb.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.UpsertLink(model.Link{URL: "https://example.com/xyz", Scheme: "https", Host: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var recorded []string
+	prev := openURL
+	openURL = func(u string) error { recorded = append(recorded, u); return nil }
+	defer func() { openURL = prev }()
+
+	if _, _, err := runCmdIO(t, "", "open", "--db", db, "asf", "fbs"); err != nil {
+		t.Fatalf("open with two args should succeed, got %v", err)
+	}
+	if len(recorded) != 1 || recorded[0] != "https://asffsb.com" {
+		t.Fatalf("open 'asf fbs' should hit asffsb.com, got %v", recorded)
+	}
+}
+
+// TestOpenNumericIdStillWorks guards that joining args did not break the
+// id form of `btab open`.
+func TestOpenNumericIdStillWorks(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "btab.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := st.UpsertLink(model.Link{URL: "https://a.com", Scheme: "https", Host: "a.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var recorded []string
+	prev := openURL
+	openURL = func(u string) error { recorded = append(recorded, u); return nil }
+	defer func() { openURL = prev }()
+
+	if _, _, err := runCmdIO(t, "", "open", "--db", db, strconv.FormatInt(id, 10)); err != nil {
+		t.Fatalf("open by id should succeed, got %v", err)
+	}
+	if len(recorded) != 1 || recorded[0] != "https://a.com" {
+		t.Fatalf("open by id should open https://a.com, got %v", recorded)
 	}
 }

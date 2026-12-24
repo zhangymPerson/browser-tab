@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"browser-tab/internal/model"
 	"browser-tab/internal/store"
@@ -33,9 +34,12 @@ func openInBrowser(url string) error {
 
 func openCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "open [id|关键字]",
+		Use:   "open [id|关键字...]",
 		Short: "打开链接（浏览器）并累计使用频次",
-		Args:  cobra.MaximumNArgs(1),
+		Long:  "打开链接（浏览器）并累计使用频次。\n\n不带参数时在终端中交互选择；给 id 直接打开；给关键字时按模糊匹配\n取最相关的一条，多个关键字用空格分隔表示“同时包含”（如 btab open a b）。",
+		// Space-separated terms are a single AND query (fzf style), so
+		// accept any number of args and join them.
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig(cmd)
 			if err != nil {
@@ -48,6 +52,7 @@ func openCmd() *cobra.Command {
 			defer st.Close()
 
 			var lw model.LinkWithTags
+			query := strings.Join(args, " ")
 			if len(args) == 0 {
 				// No id/query: on a TTY, fuzzy-pick one link to open.
 				if !tui.IsInteractive() {
@@ -61,31 +66,47 @@ func openCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-			} else if id, err := strconv.ParseInt(args[0], 10, 64); err == nil {
-				lw, err = st.Get(id)
-				if err != nil {
-					return err
-				}
-			} else {
-				all, err := st.List("freq", "")
-				if err != nil {
-					return err
-				}
-				ranked := tui.RankLinks(args[0], all)
-				if len(ranked) == 0 {
-					return fmt.Errorf("未找到匹配的链接: %q", args[0])
-				}
-				lw = ranked[0].Link
+				return openLink(cmd, st, lw)
 			}
 
-			if err := st.Open(lw.ID); err != nil {
+			// A single numeric arg is a link id.
+			if len(args) == 1 {
+				if id, err := strconv.ParseInt(args[0], 10, 64); err == nil {
+					lw, err = st.Get(id)
+					if err != nil {
+						return err
+					}
+					return openLink(cmd, st, lw)
+				}
+			}
+
+			all, err := st.List("freq", "")
+			if err != nil {
 				return err
 			}
-			if err := openURL(lw.URL); err != nil {
-				return fmt.Errorf("打开浏览器失败: %w", err)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "已打开: %s (freq=%d)\n", lw.URL, lw.Freq+1)
-			return nil
+			return openBestMatch(cmd, st, query, all)
 		},
 	}
+}
+
+// openBestMatch opens the top-ranked link for a (possibly multi-term)
+// query.
+func openBestMatch(cmd *cobra.Command, st *store.Store, query string, all []model.LinkWithTags) error {
+	ranked := tui.RankLinks(query, all)
+	if len(ranked) == 0 {
+		return fmt.Errorf("未找到匹配的链接: %q", query)
+	}
+	return openLink(cmd, st, ranked[0].Link)
+}
+
+// openLink bumps the link's use count and hands it to the browser.
+func openLink(cmd *cobra.Command, st *store.Store, lw model.LinkWithTags) error {
+	if err := st.Open(lw.ID); err != nil {
+		return err
+	}
+	if err := openURL(lw.URL); err != nil {
+		return fmt.Errorf("打开浏览器失败: %w", err)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "已打开: %s (freq=%d)\n", lw.URL, lw.Freq+1)
+	return nil
 }

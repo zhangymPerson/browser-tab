@@ -6,6 +6,7 @@ package tui
 import (
 	"io"
 	"os"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -27,6 +28,60 @@ func IsInteractive() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
+// --- terminal geometry for the input widgets ---
+
+const (
+	// inputFallbackWidth/Height are used when the terminal size cannot be
+	// queried (pipes, tests, `tea.WithOutput` redirected to a buffer). The
+	// real size is applied from tea.WindowSizeMsg as soon as it arrives.
+	inputFallbackWidth  = 80
+	inputFallbackHeight = 24
+	// multilineChrome is how many lines the multiline view draws outside
+	// the textarea: one blank spacer plus the hint line.
+	multilineChrome = 3
+	// inputMinWidth/Height keep the widget usable on tiny terminals.
+	inputMinWidth  = 20
+	inputMinHeight = 3
+	// inputMaxHeight stops the editor from swallowing a tall terminal;
+	// textarea scrolls internally once the content exceeds it.
+	inputMaxHeight = 20
+)
+
+// termSize reports the terminal size, falling back to a default when the
+// output is not a TTY.
+func termSize() (w, h int) {
+	if f, ok := stdout.(*os.File); ok {
+		if fw, fh, err := term.GetSize(int(f.Fd())); err == nil && fw > 0 && fh > 0 {
+			return fw, fh
+		}
+	}
+	return inputFallbackWidth, inputFallbackHeight
+}
+
+// inputWidth is the widget width for a terminal w columns wide. One column
+// is kept spare so a soft-wrapped line cannot trigger terminal autowrap.
+func inputWidth(w int) int {
+	if w <= 0 {
+		w = inputFallbackWidth
+	}
+	return max(inputMinWidth, w-1)
+}
+
+// textareaHeight is the maximum editable height for a terminal h rows tall.
+func textareaHeight(h int) int {
+	if h <= 0 {
+		h = inputFallbackHeight
+	}
+	return max(inputMinHeight, min(h-multilineChrome, inputMaxHeight))
+}
+
+// desiredTextareaHeight grows the editor with its content (one spare line
+// so the caret always has a row to sit on) up to maxH.
+func desiredTextareaHeight(ta textarea.Model, maxH int) int {
+	lines := strings.Count(ta.Value(), "\n") + 1
+	return max(inputMinHeight, min(maxH, lines+1))
+}
+
 // --- single-line input (gum input style) ---
 
 type singleLineModel struct {
@@ -40,6 +95,9 @@ func (m singleLineModel) Init() tea.Cmd {
 
 func (m singleLineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.ti.Width = inputWidth(msg.Width)
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "enter":
@@ -64,6 +122,8 @@ func PromptSingleLine(title string) (string, error) {
 	ti := textinput.New()
 	ti.Placeholder = title
 	ti.CharLimit = 0
+	w, _ := termSize()
+	ti.Width = inputWidth(w)
 	ti.Focus()
 	p := tea.NewProgram(singleLineModel{ti: ti}, tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
@@ -78,6 +138,9 @@ func PromptSingleLine(title string) (string, error) {
 type multilineModel struct {
 	ta   textarea.Model
 	done bool
+	// maxHeight is the tallest the editor may get for the current
+	// terminal; it grows with the content up to this.
+	maxHeight int
 }
 
 func (m multilineModel) Init() tea.Cmd {
@@ -86,6 +149,14 @@ func (m multilineModel) Init() tea.Cmd {
 
 func (m multilineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		// Follow the terminal: a wide window means long pasted URLs stay
+		// on one line, and a narrow one soft-wraps them instead of
+		// clipping (textarea hard-wraps words wider than its width).
+		m.ta.SetWidth(inputWidth(msg.Width))
+		m.maxHeight = textareaHeight(msg.Height)
+		m.ta.SetHeight(desiredTextareaHeight(m.ta, m.maxHeight))
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+d", "esc":
@@ -97,6 +168,7 @@ func (m multilineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.ta, cmd = m.ta.Update(msg)
+	m.ta.SetHeight(desiredTextareaHeight(m.ta, m.maxHeight))
 	return m, cmd
 }
 
@@ -111,9 +183,12 @@ func PromptMultiline(title string) (string, error) {
 	ta.Placeholder = title
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
-	ta.SetHeight(10)
+	w, h := termSize()
+	ta.SetWidth(inputWidth(w))
+	maxHeight := textareaHeight(h)
+	ta.SetHeight(desiredTextareaHeight(ta, maxHeight))
 	ta.Focus()
-	p := tea.NewProgram(multilineModel{ta: ta}, tea.WithInput(stdin), tea.WithOutput(stdout))
+	p := tea.NewProgram(multilineModel{ta: ta, maxHeight: maxHeight}, tea.WithInput(stdin), tea.WithOutput(stdout))
 	m, err := p.Run()
 	if err != nil {
 		return "", err

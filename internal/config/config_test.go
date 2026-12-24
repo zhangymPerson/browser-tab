@@ -28,6 +28,10 @@ func clearBTABEnv(t *testing.T) {
 			os.Setenv(k, v)
 		}
 	})
+	// Point the config file at a path that does not exist: otherwise the
+	// developer's real ~/.config/btab/config.toml leaks in and the
+	// "defaults" assertions below see their personal endpoint and model.
+	t.Setenv("BTAB_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
 }
 
 func TestDefaults(t *testing.T) {

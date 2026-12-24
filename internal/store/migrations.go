@@ -69,7 +69,25 @@ CREATE TABLE IF NOT EXISTS extractions (
 INSERT INTO meta(key, value) VALUES ('schema_version', '1');
 `
 
+// Schema version 2: tag provenance. Import skips links whose tags an LLM
+// already produced, so each link↔tag mapping records who created it.
+// Pre-existing mappings default to "manual": their origin is unknown, and
+// treating them as manual merely means import analyses the link once more
+// instead of silently trusting tags of unknown provenance.
+const migration0002 = `
+ALTER TABLE link_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+`
+
+// Schema version 3: per-link analysis marker. Import skips links an LLM has
+// already described; tag provenance alone cannot answer that (an analysis
+// may reproduce tags the user typed by hand, leaving no ai-sourced mapping).
+const migration0003 = `
+ALTER TABLE links ADD COLUMN ai_analyzed_at TEXT;
+UPDATE meta SET value = '3' WHERE key = 'schema_version';
+`
+
 // migrations are applied in order when the database is first created.
 // Future schema changes append new migration steps here (see §7 of the
 // schema doc) and bump the version recorded in meta.
-var migrations = []string{migration0001}
+var migrations = []string{migration0001, migration0002, migration0003}

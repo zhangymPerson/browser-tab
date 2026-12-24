@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS links (
   first_seen_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   last_seen_at     TEXT    NOT NULL DEFAULT (datetime('now')),
   last_accessed_at TEXT,                             -- 最近一次打开（NULL = 从未打开）
+  ai_analyzed_at   TEXT,                             -- 最近一次 LLM 分析（NULL = 未分析过，见 v3）
   created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at       TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -99,11 +100,21 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE TABLE IF NOT EXISTS link_tags (
   link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   tag_id  INTEGER NOT NULL REFERENCES tags(id)  ON DELETE CASCADE,
+  source  TEXT    NOT NULL DEFAULT 'manual',   -- manual | ai（v2：标签来源）
   PRIMARY KEY (link_id, tag_id)
 ) WITHOUT ROWID;                       -- 紧凑存储（无隐藏 rowid）
 
 CREATE INDEX IF NOT EXISTS idx_link_tags_tag ON link_tags(tag_id);  -- 按标签反查链接
 ```
+
+`source` 记录这条映射由谁产生（v2 迁移新增）：`manual` = `btab tag add` / `--tag`；`ai` = LLM 分析。
+它决定重新分析时谁能被替换：只删 `source='ai'` 的映射，手工标签始终保留。
+同一标签名先被手工添加、后被 AI 产出的，保留 `manual`（手工声明优先，AI 复用不会把它降级/删除）。
+
+「这个链接 AI 分析过没有」记在 `links.ai_analyzed_at`（v3 迁移新增），而不是靠标签推断：
+分析结果可能与已有手工标签同名，此时没有任何 `ai` 映射，但链接确实分析过。
+`btab import` 用它判断跳过（`SELECT url FROM links WHERE ai_analyzed_at IS NOT NULL`），
+`--reanalyze` 忽略该标记；`btab add` 走 LLM 时也会打上该标记。
 
 清掉孤儿标签（删除链接后，不再被任何链接引用的标签自动移除）：
 
@@ -141,7 +152,7 @@ CREATE TABLE IF NOT EXISTS extractions (
 - 保留 path / query / fragment；
 - `raw_url` 保留原文用于比对与追溯。
 
-### 4.2 去重 UPSERT（add / import 共用）
+### 4.2 去重 UPSERT（add 用；import 用 `UpsertImported`：不加 `seen_count`、原位覆盖标题/来源）
 
 ```sql
 INSERT INTO links (url, raw_url, scheme, host, port, title, origin)
@@ -168,13 +179,25 @@ WHERE id = @id;
 
 ```sql
 INSERT INTO tags(name) VALUES (@name) ON CONFLICT(name) DO NOTHING;
-INSERT OR IGNORE INTO link_tags(link_id, tag_id)
-SELECT @link_id, id FROM tags WHERE name = @name;
+-- source: 'manual'（btab tag / --tag）或 'ai'（LLM 分析）；已存在则保留原来源
+INSERT INTO link_tags(link_id, tag_id, source)
+SELECT @link_id, id, @source FROM tags WHERE name = @name
+ON CONFLICT(link_id, tag_id) DO NOTHING;
 ```
 
-### 4.5 删除
+导入重新分析时按来源替换，保留手工标签：
 
 ```sql
+DELETE FROM link_tags WHERE link_id = @link_id AND source = 'ai';
+```
+
+### 4.5 分析标记与删除
+
+```sql
+-- 记录/查询「AI 已分析过」，import 据此跳过
+UPDATE links SET ai_analyzed_at = datetime('now') WHERE id = @id;
+SELECT url FROM links WHERE ai_analyzed_at IS NOT NULL;
+
 DELETE FROM links WHERE id IN (@ids);   -- link_tags 由外键 CASCADE，孤儿标签由触发器清理
 ```
 
@@ -266,7 +289,7 @@ LIMIT @limit;
 
 ## 7. 迁移策略
 
-- `meta.schema_version` 记录当前结构版本；v1 为 `1`。
+- `meta.schema_version` 记录当前结构版本；v1 为 `1`，v2（`link_tags.source`）为 `2`，v3（`links.ai_analyzed_at`）为 `3`。
 - 每次升级：按版本号顺序执行迁移脚本（SQL 事务包裹），成功后才更新版本号。
 - 迁移脚本目录建议：`internal/store/migrations/`（`0001_init.sql` …）。
 - 兼容目标：只加表/加列/加索引，不删列；保证旧库可原地升级。

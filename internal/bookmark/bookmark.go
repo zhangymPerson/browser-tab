@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"howett.net/plist"
@@ -74,48 +75,122 @@ func ParseChrome(data []byte) ([]Bookmark, error) {
 
 // --- default path detection ---
 
-func firstExisting(p string) string {
-	if p == "" {
-		return ""
-	}
-	if _, err := os.Stat(p); err == nil {
-		return p
+func firstExisting(paths ...string) string {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
 	return ""
 }
 
+// chromiumBrowser identifies one Chromium-family browser's on-disk
+// locations. The macOS data dir and the Windows vendor dir are NOT the
+// same string: Edge ships as "Microsoft Edge" on macOS but
+// "Microsoft\Edge" (nested vendor/product) on Windows. Conflating them is
+// why `btab import edge` used to report a missing bookmarks file on macOS.
+type chromiumBrowser struct {
+	macDir  string // ~/Library/Application Support/<macDir>
+	winDir  string // %LOCALAPPDATA%\<winDir>\User Data
+	unixDir string // $XDG_CONFIG_HOME/<unixDir>
+}
+
+var (
+	chromeBrowser = chromiumBrowser{
+		macDir:  "Google/Chrome",
+		winDir:  "Google/Chrome",
+		unixDir: "google-chrome",
+	}
+	edgeBrowser = chromiumBrowser{
+		macDir:  "Microsoft Edge",
+		winDir:  "Microsoft/Edge",
+		unixDir: "microsoft-edge",
+	}
+)
+
 // DetectChromePath returns the default Chrome Bookmarks file path, or ""
 // when no profile is present.
 func DetectChromePath() string {
-	return firstExisting(chromiumBookmarks("google-chrome", "Google/Chrome"))
+	return chromiumBookmarks(chromeBrowser)
 }
 
 // DetectEdgePath returns the default Edge Bookmarks file path, or "".
 func DetectEdgePath() string {
-	return firstExisting(chromiumBookmarks("microsoft-edge", "Microsoft/Edge"))
+	return chromiumBookmarks(edgeBrowser)
 }
 
-// chromiumBookmarks builds the per-OS Bookmarks path for a Chromium
-// browser given its Unix profile dir and its mac/Windows data dir.
-func chromiumBookmarks(unixDir, brandedDir string) string {
+// chromiumDataDir is the directory that holds one folder per Chromium
+// profile, or "" when the OS location cannot be resolved.
+func chromiumDataDir(b chromiumBrowser) string {
 	switch runtime.GOOS {
 	case "darwin":
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, "Library", "Application Support", brandedDir, "Default", "Bookmarks")
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(home, "Library", "Application Support", b.macDir)
 	case "windows":
 		base := os.Getenv("LOCALAPPDATA")
 		if base == "" {
 			return ""
 		}
-		return filepath.Join(base, brandedDir, "User Data", "Default", "Bookmarks")
+		return filepath.Join(base, b.winDir, "User Data")
 	default:
 		base := os.Getenv("XDG_CONFIG_HOME")
 		if base == "" {
-			home, _ := os.UserHomeDir()
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return ""
+			}
 			base = filepath.Join(home, ".config")
 		}
-		return filepath.Join(base, unixDir, "Default", "Bookmarks")
+		return filepath.Join(base, b.unixDir)
 	}
+}
+
+// chromiumBookmarks finds the Bookmarks file for a Chromium browser: the
+// Default profile first, then Profile 1..N (multi-profile installs keep
+// bookmarks in whichever profile is active).
+func chromiumBookmarks(b chromiumBrowser) string {
+	return firstExisting(chromiumCandidates(b)...)
+}
+
+// chromiumCandidates lists the Bookmarks paths to try, in priority order.
+// The first entry is returned by ChromiumDefaultPath even when nothing
+// exists, so error messages can show where we looked.
+func chromiumCandidates(b chromiumBrowser) []string {
+	dir := chromiumDataDir(b)
+	if dir == "" {
+		return nil
+	}
+	paths := []string{filepath.Join(dir, "Default", "Bookmarks")}
+	matches, err := filepath.Glob(filepath.Join(dir, "Profile *", "Bookmarks"))
+	if err == nil {
+		sort.Strings(matches)
+		paths = append(paths, matches...)
+	}
+	return paths
+}
+
+// ChromiumDefaultPath is the primary bookmarks location for a browser
+// name ("chrome"/"edge"), whether or not it exists.
+func ChromiumDefaultPath(browser string) string {
+	var b chromiumBrowser
+	switch browser {
+	case "chrome":
+		b = chromeBrowser
+	case "edge":
+		b = edgeBrowser
+	default:
+		return ""
+	}
+	if paths := chromiumCandidates(b); len(paths) > 0 {
+		return paths[0]
+	}
+	return ""
 }
 
 // --- Firefox (places.sqlite) ---
@@ -287,12 +362,33 @@ func ParseSafari(data []byte) ([]Bookmark, error) {
 	return out, nil
 }
 
-// DetectSafariPath returns the default Safari Bookmarks.plist, or ""
-// (Safari only ships on macOS).
-func DetectSafariPath() string {
+// safariBookmarksPath is where Safari keeps its bookmarks on macOS.
+func safariBookmarksPath() string {
 	if runtime.GOOS != "darwin" {
 		return ""
 	}
-	home, _ := os.UserHomeDir()
-	return firstExisting(filepath.Join(home, "Library", "Safari", "Bookmarks.plist"))
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Safari", "Bookmarks.plist")
+}
+
+// DetectSafariPath returns the default Safari Bookmarks.plist, or ""
+// (Safari only ships on macOS).
+func DetectSafariPath() string {
+	return firstExisting(safariBookmarksPath())
+}
+
+// DefaultPath is the conventional bookmarks location for a browser name,
+// whether or not it exists ("" when it cannot be determined). It lets
+// errors say where detection looked instead of just "not found".
+func DefaultPath(browser string) string {
+	switch browser {
+	case "chrome", "edge":
+		return ChromiumDefaultPath(browser)
+	case "safari":
+		return safariBookmarksPath()
+	}
+	return ""
 }

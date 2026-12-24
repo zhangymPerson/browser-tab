@@ -15,7 +15,8 @@ import (
 var Version = "0.1.0-dev"
 
 // BuildCommit and BuildTime are injected by the justfile at build time
-// (short git hash / UTC build timestamp). Empty when built via go run.
+// (short git hash / build timestamp in the build machine's local time
+// zone, formatted "YYYY-MM-DD hh:mm:ss"). Empty when built via go run.
 var (
 	BuildCommit = ""
 	BuildTime   = ""
@@ -24,7 +25,7 @@ var (
 // versionLine formats the full version string: version plus optional
 // build commit and build time, e.g.
 //
-//	btab v0.1.0 (commit: abc1234, built: 2026-12-23T19:50:17Z)
+//	btab v0.1.0 (commit: abc1234, built: 2026-12-23 19:50:17)
 func versionLine() string {
 	line := "btab " + Version
 	if BuildCommit != "" {
@@ -57,6 +58,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(versionCmd())
 	root.SetVersionTemplate("{{print " + strconv.Quote(versionLine()) + "}}\n")
 	root.AddCommand(configCmd())
+	root.AddCommand(llmCmd())
 	root.AddCommand(initCmd())
 	root.AddCommand(addCmd())
 	root.AddCommand(extractCmd())

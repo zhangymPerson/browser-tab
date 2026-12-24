@@ -40,14 +40,19 @@ func extractCmd() *cobra.Command {
 			if llm.Enabled(cfg.LLMAPIKey, cfg.NoLLM) {
 				client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout)
 				resp, err := client.ExtractLinks(context.Background(), text)
-				if err == nil && len(resp.Links) > 0 {
+				// Status goes to stderr so --json on stdout stays clean.
+				switch {
+				case err == nil && len(resp.Links) > 0:
 					mode = "llm"
 					llmItems = resp.Links
 					fmt.Fprintf(cmd.ErrOrStderr(),
 						"LLM 已启用：粘贴内容将发送到 %s 用于提取链接与打标签；如需完全离线，请使用 --no-llm\n",
 						cfg.LLMBaseURL)
-				} else {
-					fmt.Fprintln(cmd.ErrOrStderr(), "LLM 不可用，已用正则模式")
+					fmt.Fprintf(cmd.ErrOrStderr(), "LLM 解析成功（%s）：%d 条链接\n", cfg.LLMModel, len(resp.Links))
+				case err != nil:
+					fmt.Fprintf(cmd.ErrOrStderr(), "LLM 解析失败（%v），已用正则模式\n", err)
+				default:
+					fmt.Fprintln(cmd.ErrOrStderr(), "LLM 解析失败（未返回任何链接），已用正则模式")
 				}
 			}
 

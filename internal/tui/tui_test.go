@@ -7,6 +7,10 @@ import (
 	"testing"
 
 	"browser-tab/internal/model"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // quietOutput keeps bubbletea rendering out of go test's stdout.
@@ -116,5 +120,101 @@ func TestRankLinksStableTiebreakAndScore(t *testing.T) {
 	}
 	if ranked[0].Score <= 0 || ranked[1].Score <= 0 {
 		t.Fatalf("match scores should be positive, got %+v", ranked)
+	}
+}
+
+func TestInputSizingFollowsTerminal(t *testing.T) {
+	cases := []struct {
+		name  string
+		w, h  int
+		wantW int
+		wantH int
+	}{
+		{"typical 120x40", 120, 40, 119, 20}, // height capped at inputMaxHeight
+		{"small 40x10", 40, 10, 39, 7},
+		{"tiny clamps", 10, 3, inputMinWidth, inputMinHeight},
+		{"unknown size falls back", 0, 0, inputFallbackWidth - 1, inputMaxHeight},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := inputWidth(c.w); got != c.wantW {
+				t.Errorf("inputWidth(%d) = %d, want %d", c.w, got, c.wantW)
+			}
+			if got := textareaHeight(c.h); got != c.wantH {
+				t.Errorf("textareaHeight(%d) = %d, want %d", c.h, got, c.wantH)
+			}
+		})
+	}
+}
+
+// The editor must follow tea.WindowSizeMsg instead of keeping bubbles'
+// zero width, which rendered an unusably narrow input.
+func TestMultilineResizesWithWindow(t *testing.T) {
+	ta := textarea.New()
+	ta.SetValue("one\ntwo")
+	m := multilineModel{ta: ta}
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	got := next.(multilineModel)
+	if got.ta.Width() == 0 {
+		t.Fatal("textarea width still 0 after WindowSizeMsg")
+	}
+	if w := got.ta.Width(); w > inputWidth(120) {
+		t.Errorf("textarea width %d exceeds terminal width", w)
+	}
+	if got.maxHeight != textareaHeight(40) {
+		t.Errorf("maxHeight = %d, want %d", got.maxHeight, textareaHeight(40))
+	}
+	// Two typed lines → three rows (caret line included), not the 20 row cap.
+	if h := got.ta.Height(); h != 3 {
+		t.Errorf("textarea height = %d, want 3", h)
+	}
+}
+
+// The editor grows with content and is capped by the terminal height.
+func TestDesiredTextareaHeight(t *testing.T) {
+	ta := textarea.New()
+	cases := []struct {
+		value string
+		maxH  int
+		want  int
+	}{
+		{"", 20, inputMinHeight},
+		{"one", 20, inputMinHeight},
+		{"1\n2\n3", 20, 4},
+		{"1\n2\n3\n4\n5\n6", 20, 7},
+		{"1\n2\n3\n4\n5\n6", 4, 4}, // capped by the terminal
+		{"1\n2\n3", inputMinHeight, inputMinHeight},
+	}
+	for _, c := range cases {
+		ta.SetValue(c.value)
+		if got := desiredTextareaHeight(ta, c.maxH); got != c.want {
+			t.Errorf("desiredTextareaHeight(%q, %d) = %d, want %d", c.value, c.maxH, got, c.want)
+		}
+	}
+}
+
+// A long unbroken URL must soft-wrap inside the editor rather than being
+// clipped or overflowing the terminal.
+func TestMultilineWrapsLongURL(t *testing.T) {
+	ta := textarea.New()
+	ta.ShowLineNumbers = false
+	width := 40
+	ta.SetWidth(width)
+	ta.SetHeight(6)
+	ta.SetValue("https://example.com/" + strings.Repeat("segment/", 20))
+	ta.Focus()
+
+	lines := strings.Split(ansi.Strip(ta.View()), "\n")
+	longest := 0
+	for _, l := range lines {
+		if w := ansi.StringWidth(l); w > longest {
+			longest = w
+		}
+	}
+	if longest > width {
+		t.Fatalf("rendered line width %d exceeds editor width %d", longest, width)
+	}
+	if !strings.Contains(ansi.Strip(ta.View()), "example.com") {
+		t.Fatal("URL content missing from the rendered editor")
 	}
 }

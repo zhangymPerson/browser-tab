@@ -54,7 +54,7 @@ func tagCmd() *cobra.Command {
 				if len(args) != 2 {
 					return errors.New("tag list 不需要额外参数")
 				}
-				tags, err := st.Tags(id)
+				tags, err := st.TagList(id)
 				if err != nil {
 					return err
 				}
@@ -63,7 +63,12 @@ func tagCmd() *cobra.Command {
 					return nil
 				}
 				for _, t := range tags {
-					fmt.Fprintln(cmd.OutOrStdout(), t)
+					// AI 标签会让 import 跳过该链接，标出来便于判断原因。
+					if t.Source == store.TagSourceAI {
+						fmt.Fprintf(cmd.OutOrStdout(), "%s（AI）\n", t.Name)
+						continue
+					}
+					fmt.Fprintln(cmd.OutOrStdout(), t.Name)
 				}
 			default:
 				return fmt.Errorf("未知操作: %q（支持 add/rm/list）", args[1])
@@ -92,4 +97,12 @@ func normalizeTags(names []string) []string {
 		}
 	}
 	return out
+}
+
+// orNone renders an optional value for human-readable summaries.
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "（无）"
+	}
+	return strings.TrimSpace(s)
 }

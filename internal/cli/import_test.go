@@ -2,6 +2,8 @@ package cli
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,8 +171,10 @@ func TestImportChromeDedupKeepsManual(t *testing.T) {
 			if l.Origin != "manual" {
 				t.Errorf("manual link origin overwritten to %q", l.Origin)
 			}
-			if l.SeenCount != 2 {
-				t.Errorf("seen_count = %d, want 2 after re-import", l.SeenCount)
+			// Importing is not "using" the link: re-import overwrites the
+			// imported data but leaves the usage counter alone.
+			if l.SeenCount != 1 {
+				t.Errorf("seen_count = %d, want 1: re-import must not count as a visit", l.SeenCount)
 			}
 		} else if l.Origin != "import:chrome" {
 			t.Errorf("new link origin = %q, want import:chrome", l.Origin)
@@ -280,5 +284,26 @@ func TestImportUnknownBrowser(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "支持 chrome/edge/firefox/safari") {
 		t.Errorf("error should list supported browsers, got: %q", err.Error())
+	}
+}
+
+// A permission error from the OS must explain the macOS privacy fix
+// instead of surfacing a bare EPERM.
+func TestImportReadErrorPermissionHint(t *testing.T) {
+	err := importReadError("edge", &fs.PathError{Op: "open", Path: "/x/Bookmarks", Err: fs.ErrPermission})
+	if !strings.Contains(err.Error(), "完全磁盘访问权限") {
+		t.Errorf("permission error should mention Full Disk Access, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "btab import edge") {
+		t.Errorf("permission error should suggest an explicit path, got: %v", err)
+	}
+
+	// A parse failure keeps the plain message.
+	parseErr := importReadError("chrome", errors.New("invalid character 'x'"))
+	if strings.Contains(parseErr.Error(), "完全磁盘访问权限") {
+		t.Errorf("parse error should not mention permissions: %v", parseErr)
+	}
+	if !strings.Contains(parseErr.Error(), "解析 chrome 书签失败") {
+		t.Errorf("unexpected parse error message: %v", parseErr)
 	}
 }

@@ -147,6 +147,8 @@
 - 优先级示例：`btab add --no-llm`（flag）→ `BTAB_LLM_API_KEY`（env）→ `config.toml`（file）→ 内置默认值。
 - 隐私：LLM 模式会把**粘贴内容**发送到配置端点；首次使用 LLM 时输出一次提醒，可用 `--no-llm` 完全离线。
 - `btab config show` 打印最终生效配置（不打印 API Key），用于排查优先级。
+- `btab llm test [text]` 发送一次真实请求验证 endpoint/api_key/model，失败时打印 HTTP 状态码与响应体片段，便于定位「LLM 不可用」的原因。
+- `llm_base_url` 兼容 `https://host/v1` 与完整的 `https://host/v1/chat/completions` 两种写法。
 
 ### FR-9 浏览器书签导入（P1）
 
@@ -155,7 +157,11 @@
   - Firefox：`places.sqlite`（SQLite 文件，查询 `moz_bookmarks`/`moz_places`）。
   - Safari：`Bookmarks.plist`（macOS）。
 - 书签链接走同一套规范化 / 去重 / 入库逻辑；导入来源写入 `links.origin`（如 `import:chrome`），便于统计与区分。
-- 支持 `--dry-run` 预览将导入的数量。
+- **逐条 LLM 分析**：导入时对每个书签单独调用一次 LLM，生成中文标题与 1-5 个标签（原书签标题作为上下文），终端下显示 `[i/n]` 进度；`--verbose` 逐条打印结果。单条失败不影响整体，保留浏览器原始标题并计入失败数；`--no-llm` 完全离线（不发请求）。
+- **AI 分析过才跳过**：`links.ai_analyzed_at` 记录该链接是否已被 LLM 分析；`link_tags.source`（`manual` / `ai`）记录标签来源。导入时若链接已有分析标记，跳过 LLM 分析与写入（不发请求、不改数据），只计入「已分析跳过」；手工标签（`btab tag add` / `--tag`）不算已分析，仍会送 LLM。`--reanalyze` 可强制重新分析全部链接。`btab tag list` 用「（AI）」标出 AI 标签，便于判断跳过原因。
+- **重复导入覆盖历史**（配合 `--reanalyze`）：原位更新（不新增行），标题按本次结果覆盖（`manual` 来源仍优先保留），AI 标签替换为本次分析结果、手工标签保留（`--keep-tags` 改为全部合并）；导入不计入 `seen_count`（导入不等于访问），因此重复导入是幂等的。
+- 同一 URL 在多个书签目录出现时只分析、入库一次。
+- 支持 `--dry-run` 预览将导入的数量（不调用 LLM、不写库）。
 - （P2）书签目录名作为标签继承。
 
 ### FR-10 稳定性与工程（P1）
@@ -278,9 +284,10 @@ btab rm <ids...>                删除                  --yes
 btab stats                      统计概览
 btab init                       初始化数据库
 btab export <path>              导出 JSON/CSV (P1)
-btab import <browser> [path]    导入书签(自动探测或指定路径)  --dry-run
+btab import <browser> [path]    导入书签(逐条 LLM 分析, 已有标签跳过)  --reanalyze --keep-tags --dry-run --no-llm -v
 btab config show                打印生效配置(不打印 Key)
-btab completion bash|zsh|fish   shell 补全
+btab llm test [text]            LLM 连通性测试, 失败打印上游真实错误
+btab completion [bash|zsh|fish|powershell]  shell 补全；不带参数打印安装方法
 ```
 
 ### 示例会话

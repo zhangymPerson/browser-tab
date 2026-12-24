@@ -7,8 +7,10 @@ set shell := ["bash", "-uc"]
 # `btab version` 与 `btab --version` 会显示这些信息。
 version := env_var_or_default('BTAB_VERSION', '0.1.0-dev')
 git_short_hash := `git rev-parse --short HEAD`
-build_time := `date -u +"%Y-%m-%dT%H:%M:%SZ"`
-ldflags := '-X browser-tab/internal/cli.Version=' + version + ' -X browser-tab/internal/cli.BuildCommit=' + git_short_hash + ' -X browser-tab/internal/cli.BuildTime=' + build_time
+build_time := `date +"%Y-%m-%d %H:%M:%S"`
+# The value contains spaces, so the whole -X definition is single-quoted for
+# the linker's own flag splitting ("-ldflags" is re-split by cmd/go).
+ldflags := '-X browser-tab/internal/cli.Version=' + version + ' -X browser-tab/internal/cli.BuildCommit=' + git_short_hash + " -X 'browser-tab/internal/cli.BuildTime=" + build_time + "'"
 
 # 默认：格式化 → 测试 → 构建
 default:
